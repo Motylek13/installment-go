@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Installment Go</title>
-    <link rel="stylesheet" href="/styles.css?v=28" />
+    <link rel="stylesheet" href="/styles.css?v=29" />
   </head>
   <body>
     <div class="shell">
@@ -92,11 +92,11 @@
             <p class="muted">Регистрация отключена. Используйте учётные данные, выданные администратором.</p>
           </div>
           <div class="panel">
-            <form id="loginForm" class="form">
-              <label>Email<input name="email" type="email" autocomplete="email" required /></label>
+            <form id="loginForm" class="form" autocomplete="off">
+              <label>Email<input name="email" type="email" autocomplete="off" required /></label>
               <label>Пароль
                 <span class="password-field">
-                  <input name="password" type="password" autocomplete="current-password" required />
+                  <input name="password" type="password" autocomplete="off" required />
                   <button type="button" class="password-toggle" data-toggle-password>Показать</button>
                 </span>
               </label>
@@ -667,6 +667,6 @@
         });
       })();
     </script>
-    <script src="/app.js?v=28"></script>
+    <script src="/app.js?v=29"></script>
   </body>
 </html>

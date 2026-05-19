@@ -286,6 +286,30 @@ function showAuthForm(formId) {
   });
 }
 
+function resetAuthForms() {
+  ["loginForm", "forgotPasswordForm", "resetPasswordForm", "registerForm", "bindEmailForm", "verifyEmailForm"].forEach((id) => {
+    const form = $(id);
+    if (form) form.reset();
+  });
+  document.querySelectorAll("#authGate input, #emailGate input").forEach((input) => {
+    if (input.type === "password" || input.name === "password" || input.name === "new_password") {
+      input.type = "password";
+      input.value = "";
+    }
+  });
+  document.querySelectorAll("#authGate [data-toggle-password], #emailGate [data-toggle-password]").forEach((button) => {
+    button.textContent = "Показать";
+  });
+  const devCode = $("verifyEmailDevCode");
+  if (devCode) {
+    devCode.classList.add("hidden");
+    devCode.textContent = "";
+  }
+  state.pendingVerifyEmail = "";
+  state.emailDevCode = "";
+  showAuthForm("loginForm");
+}
+
 function isAdminUser(user = state.user) {
   return user?.role === "admin";
 }
@@ -573,27 +597,8 @@ async function logout() {
   localStorage.removeItem("installment_contract");
   localStorage.removeItem(PAGE_STORAGE_KEY);
   sessionStorage.removeItem("installment_just_logged_in");
-  state.page = "dashboard";
-  history.replaceState(null, "", window.location.pathname + window.location.search);
-  Object.assign(state, {
-    token: "",
-    user: null,
-    selectedContractId: "",
-    users: [],
-    clients: [],
-    clientReviews: [],
-    merchants: [],
-    investors: [],
-    products: [],
-    contracts: [],
-    payments: [],
-    notifications: [],
-    clientPortal: null,
-    contractDetail: null,
-    stats: null,
-    emailDevCode: "",
-  });
-  renderShell();
+  const landing = `${window.location.pathname}${window.location.search}`;
+  window.location.replace(landing);
 }
 
 const mobileNavMedia = window.matchMedia("(max-width: 1100px)");
@@ -634,6 +639,8 @@ function toggleMobileNav() {
 
 function renderShell() {
   const authenticated = Boolean(state.user);
+  const wasAuthenticated = renderShell._wasAuthenticated;
+  renderShell._wasAuthenticated = authenticated;
   const ready = authenticated && platformReady(state.user);
   document.body.classList.toggle("auth-mode", !authenticated);
   document.body.classList.toggle("sidebar-collapsed", ready && state.sidebarCollapsed && !isMobileViewport());
@@ -674,6 +681,8 @@ function renderShell() {
     }
   } else if (authenticated) {
     renderEmailGate();
+  } else if (wasAuthenticated) {
+    resetAuthForms();
   }
 }
 
