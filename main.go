@@ -301,6 +301,7 @@ func main() {
 		authLimiter: newRateLimiter(),
 		oauthStates: map[string]oauthState{},
 	}
+	app.ensureBootstrapAdmin()
 
 	addr := getenv("ADDR", ":8080")
 	log.Printf("installment service listening on %s (APP_ENV=%s)", addr, appEnv())
@@ -462,6 +463,121 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 		found := a.store.Users[parts[2]]
 		if found == nil {
 			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, publicUser(found))
+		return
+	}
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		var req struct {
+			Email     string `json:"email"`
+			Password  string `json:"password"`
+			FirstName string `json:"first_name"`
+			LastName  string `json:"last_name"`
+			Phone     string `json:"phone"`
+			Role      string `json:"role"`
+			StoreName string `json:"store_name"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		email := strings.ToLower(strings.TrimSpace(req.Email))
+		if !isValidEmail(email) {
+			writeError(w, http.StatusBadRequest, "укажите корректный email")
+			return
+		}
+		if len(strings.TrimSpace(req.Password)) < 6 {
+			writeError(w, http.StatusBadRequest, "пароль не короче 6 символов")
+			return
+		}
+		role := strings.ToLower(strings.TrimSpace(req.Role))
+		if role == "" {
+			role = "seller"
+		}
+		if role != "seller" && role != "buyer" && role != "admin" {
+			writeError(w, http.StatusBadRequest, "роль: seller, buyer или admin")
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		for _, u := range a.store.Users {
+			if strings.EqualFold(u.Email, email) {
+				writeError(w, http.StatusConflict, "email already in use")
+				return
+			}
+		}
+		now := time.Now().UTC()
+		created := &User{
+			ID:            newID(),
+			Email:         email,
+			PasswordHash:  hashPassword(req.Password),
+			Role:          role,
+			FirstName:     strings.TrimSpace(req.FirstName),
+			LastName:      strings.TrimSpace(req.LastName),
+			Phone:         strings.TrimSpace(req.Phone),
+			EmailVerified: true,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if isTestEmail(email) {
+			created.IsTest = true
+		}
+		a.store.Users[created.ID] = created
+		if role == "seller" {
+			a.createSellerMerchantLocked(created, req.StoreName, email, req.Phone, now)
+		}
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, publicUser(created))
+		return
+	}
+	if len(parts) == 3 && r.Method == http.MethodPatch {
+		var req struct {
+			Role          string `json:"role"`
+			EmailVerified *bool  `json:"email_verified"`
+			Password      string `json:"password"`
+			FirstName     string `json:"first_name"`
+			LastName      string `json:"last_name"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		found := a.store.Users[parts[2]]
+		if found == nil {
+			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		if req.Role != "" {
+			role := strings.ToLower(strings.TrimSpace(req.Role))
+			if role != "seller" && role != "buyer" && role != "admin" {
+				writeError(w, http.StatusBadRequest, "роль: seller, buyer или admin")
+				return
+			}
+			found.Role = role
+		}
+		if req.EmailVerified != nil {
+			found.EmailVerified = *req.EmailVerified
+		}
+		if strings.TrimSpace(req.Password) != "" {
+			if len(strings.TrimSpace(req.Password)) < 6 {
+				writeError(w, http.StatusBadRequest, "пароль не короче 6 символов")
+				return
+			}
+			found.PasswordHash = hashPassword(req.Password)
+		}
+		if strings.TrimSpace(req.FirstName) != "" {
+			found.FirstName = strings.TrimSpace(req.FirstName)
+		}
+		if strings.TrimSpace(req.LastName) != "" {
+			found.LastName = strings.TrimSpace(req.LastName)
+		}
+		found.UpdatedAt = time.Now().UTC()
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, publicUser(found))
@@ -3100,6 +3216,9 @@ func (s *Store) isTestInvestorLocked(investor *Investor) bool {
 }
 
 func (s *Store) visibleForViewerLocked(viewer *User, isTestEntity bool) bool {
+	if isAdmin(viewer) {
+		return true
+	}
 	if s.isTestUserLocked(viewer) {
 		return isTestEntity
 	}

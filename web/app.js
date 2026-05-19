@@ -10,12 +10,29 @@ const titles = {
   clientPortal: "Кабинет клиента",
   excel: "Excel",
   scoring: "Скоринг",
+  accounts: "Аккаунты",
   settings: "Настройки",
 };
+
+const ADMIN_PAGES = new Set(["accounts", "settings"]);
+const SELLER_PAGES = new Set([
+  "dashboard",
+  "clients",
+  "merchants",
+  "investors",
+  "products",
+  "contracts",
+  "payments",
+  "notifications",
+  "excel",
+  "scoring",
+  "settings",
+]);
 
 const PAGE_STORAGE_KEY = "installment_page";
 
 function defaultPageForUser(user) {
+  if (user?.role === "admin") return "accounts";
   if (user?.role === "buyer") return "clientPortal";
   return "dashboard";
 }
@@ -26,8 +43,10 @@ function isValidPage(page) {
 
 function canAccessPage(page, user = state.user) {
   if (!isValidPage(page) || !user) return false;
+  if (user.role === "admin") return ADMIN_PAGES.has(page);
+  if (page === "accounts") return false;
   if (page === "clientPortal" && user.role !== "buyer") return false;
-  return true;
+  return SELLER_PAGES.has(page) || page === "clientPortal";
 }
 
 function persistPage(page) {
@@ -83,6 +102,7 @@ const state = {
   sidebarCollapsed: localStorage.getItem("installment_sidebar_collapsed") === "true",
   selectedContractId: localStorage.getItem("installment_contract") || "",
   users: [],
+  platformUsers: [],
   clients: [],
   clientReviews: [],
   clientSearchResults: [],
@@ -240,6 +260,7 @@ async function api(path, options = {}) {
 
 function platformReady(user = state.user) {
   if (!user) return false;
+  if (user.role === "admin") return true;
   if (user.is_test || /@example\.com$|@local$/i.test(user.email || "")) return true;
   return Boolean(user.email_verified) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email || "");
 }
@@ -629,7 +650,19 @@ function renderShell() {
     ? `${state.user.first_name} ${state.user.last_name} · ${state.user.role}${ready ? "" : " · email не подтверждён"}`
     : "Гость";
   if (ready) {
-    document.querySelector('[data-page="clientPortal"]')?.classList.toggle("hidden", state.user.role !== "buyer");
+    const admin = isAdminUser();
+    document.querySelectorAll("#nav button[data-page]").forEach((button) => {
+      const page = button.dataset.page;
+      if (admin) {
+        button.classList.toggle("hidden", !ADMIN_PAGES.has(page));
+      } else {
+        button.classList.toggle("hidden", page === "accounts");
+        if (page === "clientPortal") {
+          button.classList.toggle("hidden", state.user.role !== "buyer");
+        }
+      }
+    });
+    $("trialNotificationWrap")?.classList.toggle("hidden", admin || state.user.role !== "seller");
     if (!canAccessPage(state.page, state.user)) {
       state.page = defaultPageForUser(state.user);
       persistPage(state.page);
@@ -690,7 +723,18 @@ function renderEmailGate() {
 function renderAccountSettings() {
   const user = state.user;
   if (!user) {
-    $("accountSettings").innerHTML = `<div class="empty">Нет данных аккаунта</div>`;
+    $("accountSettings").innerHTML = `<motion class="empty">Нет данных аккаунта</div>`;
+    $("linkedAccounts").innerHTML = "";
+    return;
+  }
+  if (isAdminUser()) {
+    $("accountSettings").innerHTML = `
+    <div class="item">
+      <strong>${escapeHtml(user.first_name)} ${escapeHtml(user.last_name)}</strong>
+      <div class="muted">${escapeHtml(user.email)}</div>
+      <span class="pill success">Администратор</span>
+      <p class="muted" style="margin-top:8px">Технический доступ: управление аккаунтами платформы.</p>
+    </div>`;
     $("linkedAccounts").innerHTML = "";
     return;
   }
@@ -829,8 +873,9 @@ async function loadAuthProviders() {
     state.authProviders = await api("/api/auth/providers");
     const wrap = $("oauthProviders");
     if (!wrap) return;
-    const { google, vk, telegram, telegram_bot_username: botName } = state.authProviders;
-    wrap.classList.toggle("hidden", !(google || vk || telegram));
+    const { google, vk, telegram, telegram_bot_username: botName, registration_enabled: registrationOn } =
+      state.authProviders;
+    wrap.classList.toggle("hidden", !registrationOn || !(google || vk || telegram));
     $("oauthGoogle")?.classList.toggle("hidden", !google);
     $("oauthVK")?.classList.toggle("hidden", !vk);
     const tgWrap = $("oauthTelegramWrap");
@@ -879,6 +924,12 @@ window.onTelegramAuth = async (user) => {
 
 async function handleOAuthReturn() {
   const params = new URLSearchParams(window.location.search);
+  const oauthError = params.get("oauth") === "error";
+  if (oauthError) {
+    history.replaceState({}, "", pageURL(state.page));
+    showToast(params.get("message") || "OAuth недоступен", "danger");
+    return;
+  }
   const oauthSuccess = params.get("oauth") === "success";
   const linkProvider = params.get("link");
   const linkStatus = params.get("status");
@@ -930,6 +981,9 @@ function navigate(page, options = {}) {
   applyPageToDOM(page);
   if (page === "settings") {
     renderAccountSettings();
+  }
+  if (page === "accounts" && isAdminUser()) {
+    refreshAdminData().catch((error) => showToast(error.message, "danger"));
   }
 }
 
@@ -1008,8 +1062,26 @@ function closeContractDetail() {
   renderSchedule();
 }
 
+async function refreshAdminData() {
+  state.platformUsers = await api("/api/users");
+  renderAccounts();
+  renderAccountSettings();
+}
+
 async function refreshAll() {
   if (!state.token || !platformReady()) return;
+  if (isAdminUser()) {
+    try {
+      await refreshAdminData();
+    } catch (error) {
+      if (error.code === "email_verification_required") {
+        renderShell();
+        return;
+      }
+      throw error;
+    }
+    return;
+  }
   try {
     await refreshSubscription();
     const [clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews] = await Promise.all([
@@ -1259,6 +1331,88 @@ function clientReviewCount(clientId) {
 
 function contractReview(contractId) {
   return (state.clientReviews || []).find((review) => review.contract_id === contractId);
+}
+
+function roleLabel(role) {
+  const map = { admin: "Админ", seller: "Продавец", buyer: "Покупатель" };
+  return map[role] || role || "-";
+}
+
+function renderAccounts() {
+  const wrap = $("accountsTable");
+  if (!wrap) return;
+  const rows = (state.platformUsers || []).map(
+    (user) => `
+    <div class="item" data-account-id="${user.id}">
+      <strong>${escapeHtml(user.first_name || "")} ${escapeHtml(user.last_name || "")}</strong>
+      <div class="muted">${escapeHtml(user.email || "-")} · ${roleLabel(user.role)}</div>
+      <div>${user.email_verified ? '<span class="pill success">email ok</span>' : '<span class="pill warning">email не подтверждён</span>'}</div>
+      <div class="item-actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+        <select data-account-role="${user.id}" class="secondary">
+          <option value="seller" ${user.role === "seller" ? "selected" : ""}>Продавец</option>
+          <option value="buyer" ${user.role === "buyer" ? "selected" : ""}>Покупатель</option>
+          <option value="admin" ${user.role === "admin" ? "selected" : ""}>Админ</option>
+        </select>
+        <button type="button" class="secondary" data-account-save="${user.id}">Сохранить роль</button>
+      </div>
+    </div>
+  `,
+  );
+  wrap.className = rows.length ? "list" : "list empty";
+  wrap.innerHTML = rows.length ? rows.join("") : "Пользователей пока нет.";
+  wrap.querySelectorAll("[data-account-save]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.accountSave;
+      const role = wrap.querySelector(`[data-account-role="${id}"]`)?.value;
+      try {
+        await api(`/api/users/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ role }),
+        });
+        showToast("Роль обновлена", "success");
+        await refreshAdminData();
+      } catch (error) {
+        showToast(error.message, "danger");
+      }
+    });
+  });
+}
+
+function bindCreateAccountForm() {
+  const form = $("createAccountForm");
+  const storeWrap = $("createAccountStoreWrap");
+  if (!form) return;
+  const roleSelect = form.querySelector('[name="role"]');
+  const syncStore = () => {
+    const seller = roleSelect?.value === "seller";
+    storeWrap?.classList.toggle("hidden", !seller);
+  };
+  roleSelect?.addEventListener("change", syncStore);
+  syncStore();
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = formData(event.target);
+    try {
+      await api("/api/users", {
+        method: "POST",
+        body: JSON.stringify({
+          email: data.email,
+          password: data.password,
+          role: data.role,
+          first_name: data.first_name,
+          last_name: data.last_name,
+          phone: data.phone,
+          store_name: data.store_name,
+        }),
+      });
+      form.reset();
+      syncStore();
+      showToast("Аккаунт создан", "success");
+      await refreshAdminData();
+    } catch (error) {
+      showToast(error.message, "danger");
+    }
+  });
 }
 
 function renderUsers() {
@@ -2292,7 +2446,7 @@ function bindForms() {
     }
   });
 
-  $("registerForm").addEventListener("submit", async (event) => {
+  $("registerForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
       const data = formData(event.target);
@@ -2843,6 +2997,7 @@ bindAuthTabs();
 bindPasswordToggles();
 bindFilePickers();
 bindForms();
+bindCreateAccountForm();
 bindTrialNotifications();
 mountGlobalOverlays();
 applyPageToDOM(state.page);

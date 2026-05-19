@@ -49,6 +49,9 @@ func userPlatformReady(user *User) bool {
 	if user == nil {
 		return false
 	}
+	if isAdmin(user) {
+		return true
+	}
 	if user.IsTest || isTestEmail(user.Email) {
 		return true
 	}
@@ -129,12 +132,14 @@ func (a *App) authProviders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	registrationOn := registrationEnabled()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"google":   strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",
-		"vk":       strings.TrimSpace(os.Getenv("VK_CLIENT_ID")) != "",
-		"telegram": strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")) != "" && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")) != "",
+		"google":                registrationOn && strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",
+		"vk":                    registrationOn && strings.TrimSpace(os.Getenv("VK_CLIENT_ID")) != "",
+		"telegram":              registrationOn && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")) != "" && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")) != "",
 		"telegram_bot_username": strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")),
 		"gmail_required":        true,
+		"registration_enabled":  registrationOn,
 	})
 }
 
@@ -166,6 +171,10 @@ func (a *App) authLogout(w http.ResponseWriter, r *http.Request) {
 func (a *App) authRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !registrationEnabled() {
+		writeError(w, http.StatusForbidden, "регистрация временно отключена")
 		return
 	}
 	if !a.rateLimitAuth(w, r) {
@@ -637,6 +646,11 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 		redirectURL := fmt.Sprintf("%s/?link=%s&status=success", appBaseURL(), provider)
 		http.Redirect(w, r, redirectURL, http.StatusFound)
 		_ = user
+		return
+	}
+	if !registrationEnabled() {
+		redirectURL := fmt.Sprintf("%s/?oauth=error&message=%s", appBaseURL(), url.QueryEscape("регистрация через соцсети отключена"))
+		http.Redirect(w, r, redirectURL, http.StatusFound)
 		return
 	}
 	_, _, token, err := a.loginOrCreateOAuthUser(profile)

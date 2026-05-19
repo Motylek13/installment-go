@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Installment Go</title>
-    <link rel="stylesheet" href="/styles.css?v=25" />
+    <link rel="stylesheet" href="/styles.css?v=26" />
   </head>
   <body>
     <div class="shell">
@@ -28,6 +28,7 @@
           <button data-page="clientPortal" data-icon="K">Кабинет клиента</button>
           <button data-page="excel" data-icon="X">Excel</button>
           <button data-page="scoring" data-icon="S">Скоринг</button>
+          <button data-page="accounts" data-icon="U" class="hidden">Аккаунты</button>
           <button data-page="settings" data-icon="A">Настройки</button>
         </nav>
         <div class="sidebar-footer">
@@ -87,17 +88,10 @@
         <section id="authGate" class="auth-grid">
           <div class="panel hero">
             <p class="eyebrow">Старт</p>
-            <h2>Войдите или создайте пользователя</h2>
-            <p>
-              После входа можно вести каталог товаров, создавать договоры рассрочки,
-              смотреть график платежей и фиксировать оплаты.
-            </p>
+            <h2>Вход в систему</h2>
+            <p class="muted">Регистрация отключена. Используйте учётные данные, выданные администратором.</p>
           </div>
           <div class="panel">
-            <div class="tabs">
-              <button data-auth-tab="login" class="active">Вход</button>
-              <button data-auth-tab="register">Регистрация</button>
-            </div>
             <form id="loginForm" class="form">
               <label>Email<input name="email" type="email" autocomplete="email" required /></label>
               <label>Пароль
@@ -126,22 +120,6 @@
               </label>
               <button>Сбросить пароль</button>
               <button type="button" id="backToForgot" class="link">Отправить код заново</button>
-            </form>
-            <form id="registerForm" class="form hidden">
-              <label>Email<input name="email" type="email" placeholder="you@mail.ru" autocomplete="email" required /></label>
-              <label>Пароль
-                <span class="password-field">
-                  <input name="password" type="password" autocomplete="new-password" required />
-                  <button type="button" class="password-toggle" data-toggle-password>Показать</button>
-                </span>
-              </label>
-              <div class="grid two">
-                <label>Имя<input name="first_name" autocomplete="given-name" required /></label>
-                <label>Фамилия<input name="last_name" autocomplete="family-name" required /></label>
-              </div>
-              <label>Название магазина<input name="store_name" required /></label>
-              <label>Телефон<input name="phone" placeholder="+7..." /></label>
-              <button>Создать аккаунт продавца</button>
             </form>
             <div id="oauthProviders" class="oauth-providers hidden">
               <p class="muted oauth-divider">или войти через</p>
@@ -518,6 +496,42 @@
             </div>
           </section>
 
+          <section id="page-accounts" class="page">
+            <div class="grid two">
+              <div class="panel">
+                <h2>Создать аккаунт</h2>
+                <p class="muted">Продавцы, покупатели и другие администраторы создаются здесь.</p>
+                <form id="createAccountForm" class="form">
+                  <label>Email<input name="email" type="email" required /></label>
+                  <label>Пароль
+                    <span class="password-field">
+                      <input name="password" type="password" minlength="6" required />
+                      <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                    </span>
+                  </label>
+                  <label>Роль
+                    <select name="role" required>
+                      <option value="seller">Продавец</option>
+                      <option value="buyer">Покупатель</option>
+                      <option value="admin">Администратор</option>
+                    </select>
+                  </label>
+                  <div class="grid two">
+                    <label>Имя<input name="first_name" /></label>
+                    <label>Фамилия<input name="last_name" /></label>
+                  </div>
+                  <label id="createAccountStoreWrap">Название магазина<input name="store_name" /></label>
+                  <label>Телефон<input name="phone" placeholder="+7..." /></label>
+                  <button type="submit">Создать</button>
+                </form>
+              </div>
+              <div class="panel">
+                <h2>Пользователи платформы</h2>
+                <div id="accountsTable" class="list empty">Загрузка…</div>
+              </div>
+            </div>
+          </section>
+
           <section id="page-settings" class="page">
             <div class="grid two">
               <div class="panel">
@@ -653,6 +667,6 @@
         });
       })();
     </script>
-    <script src="/app.js?v=25"></script>
+    <script src="/app.js?v=26"></script>
   </body>
 </html>
