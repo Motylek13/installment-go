@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -282,12 +283,13 @@ func main() {
 	store.mu.Lock()
 	sanitizePassportDocuments(store.PassportDocuments)
 	report := store.reconcileLocked()
-	if err := store.saveLocked(); err != nil {
+	if err := store.persistLocked(); err != nil {
 		store.mu.Unlock()
 		log.Fatalf("save reconciled store: %v", err)
 	}
 	store.mu.Unlock()
 	log.Printf("data reconciled: %+v", report)
+	logStoreLoaded(store)
 
 	secret := []byte(getenv("INSTALLMENT_SECRET", "dev-secret-change-me"))
 	validateSecurityConfig(secret)
@@ -311,7 +313,25 @@ func main() {
 		log.Printf("data file: %s", dataPath)
 	}
 	handler := app.securityMiddleware(http.HandlerFunc(app.route))
-	if err := http.ListenAndServe(addr, handler); err != nil {
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	app.runGracefulShutdown(stop)
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("http shutdown: %v", err)
+		}
+	}()
+
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }
@@ -526,8 +546,8 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 		if role == "seller" {
 			a.createSellerMerchantLocked(created, req.StoreName, email, req.Phone, now)
 		}
-		if err := a.store.saveLocked(); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+		if err := a.store.persistLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, "не удалось сохранить данные")
 			return
 		}
 		writeJSON(w, http.StatusCreated, publicUser(created))
@@ -576,8 +596,8 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			found.LastName = strings.TrimSpace(req.LastName)
 		}
 		found.UpdatedAt = time.Now().UTC()
-		if err := a.store.saveLocked(); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+		if err := a.store.persistLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, "не удалось сохранить данные")
 			return
 		}
 		writeJSON(w, http.StatusOK, publicUser(found))

@@ -12,6 +12,11 @@ func registrationEnabled() bool {
 	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 }
 
+func adminForceResetPassword() bool {
+	v := strings.TrimSpace(os.Getenv("ADMIN_FORCE_RESET_PASSWORD"))
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+}
+
 func (a *App) ensureBootstrapAdmin() {
 	email := strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL")))
 	password := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD"))
@@ -53,13 +58,21 @@ func (a *App) ensureBootstrapAdmin() {
 	} else {
 		found.Role = "admin"
 		found.EmailVerified = true
-		found.FirstName = firstName
-		found.LastName = lastName
-		found.PasswordHash = hashPassword(password)
-		found.UpdatedAt = now
-		log.Printf("bootstrap admin: updated %s", email)
+		if strings.TrimSpace(found.FirstName) == "" {
+			found.FirstName = firstName
+		}
+		if strings.TrimSpace(found.LastName) == "" {
+			found.LastName = lastName
+		}
+		if adminForceResetPassword() {
+			found.PasswordHash = hashPassword(password)
+			found.UpdatedAt = now
+			log.Printf("bootstrap admin: password reset from env for %s (ADMIN_FORCE_RESET_PASSWORD)", email)
+		} else {
+			log.Printf("bootstrap admin: kept existing password for %s", email)
+		}
 	}
-	if err := a.store.saveLocked(); err != nil {
-		log.Printf("bootstrap admin: save failed: %v", err)
+	if err := a.store.persistLocked(); err != nil {
+		log.Printf("bootstrap admin: persist failed: %v", err)
 	}
 }

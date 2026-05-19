@@ -286,7 +286,9 @@ func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 		if found := a.store.Users[user.ID]; found != nil {
 			found.PasswordHash = upgraded
 			user.PasswordHash = upgraded
-			_ = a.store.saveLocked()
+			if err := a.store.persistLocked(); err != nil {
+				log.Printf("password migration persist failed: %v", err)
+			}
 		}
 		a.store.mu.Unlock()
 	}
@@ -473,8 +475,8 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 		}
 		user.PasswordHash = hashPassword(req.NewPassword)
 		user.UpdatedAt = time.Now().UTC()
-		if err := a.store.saveLocked(); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+		if err := a.store.persistLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, "не удалось сохранить пароль")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"message": "пароль обновлён"})
@@ -512,8 +514,8 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 		}
 		found.PasswordHash = hashPassword(req.NewPassword)
 		found.UpdatedAt = time.Now().UTC()
-		if err := a.store.saveLocked(); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+		if err := a.store.persistLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, "не удалось сохранить пароль")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"message": "пароль изменён"})

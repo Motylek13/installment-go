@@ -15,6 +15,14 @@
 - OCR вызывается только по внутреннему URL `passport-ocr-russian` (в production проверяется hostname).
 - См. также [PASSPORT_OCR_PRIVACY.md](./PASSPORT_OCR_PRIVACY.md).
 
+## Сохранность данных
+
+- Все изменения (пароли, пользователи, договоры) пишутся в **PostgreSQL** (`app_state`, volume `postgres-data`).
+- Сохранение после каждой операции; при остановке контейнера — дополнительный flush.
+- Ежедневный бэкап: сервис `backup` → каталог `./backups` (7 копий).
+- Пароль админа из `.env` **не перезаписывается** при перезапуске (только при первом создании или `ADMIN_FORCE_RESET_PASSWORD=true`).
+- Сброшенные админом пароли пользователей хранятся в БД и переживают рестарт.
+
 ## Production checklist
 
 1. `APP_ENV=production`
