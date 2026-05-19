@@ -723,7 +723,7 @@ function renderEmailGate() {
 function renderAccountSettings() {
   const user = state.user;
   if (!user) {
-    $("accountSettings").innerHTML = `<motion class="empty">Нет данных аккаунта</div>`;
+    $("accountSettings").innerHTML = `<div class="empty">Нет данных аккаунта</div>`;
     $("linkedAccounts").innerHTML = "";
     return;
   }
