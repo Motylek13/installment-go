@@ -1336,6 +1336,15 @@ function roleLabel(role) {
   return map[role] || role || "-";
 }
 
+function randomPassword(length = 12) {
+  const chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let out = "";
+  for (let i = 0; i < length; i += 1) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
 function renderAccounts() {
   const wrap = $("accountsTable");
   if (!wrap) return;
@@ -1353,6 +1362,16 @@ function renderAccounts() {
         </select>
         <button type="button" class="secondary" data-account-save="${user.id}">Сохранить роль</button>
       </div>
+      <div class="item-actions account-password-row" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+        <label style="flex:1;min-width:180px;margin:0">
+          <span class="muted" style="font-size:12px">Новый пароль</span>
+          <span class="password-field">
+            <input type="password" data-account-password="${user.id}" placeholder="минимум 6 символов" minlength="6" autocomplete="new-password" />
+          </span>
+        </label>
+        <button type="button" class="secondary" data-account-gen-pass="${user.id}">Сгенерировать</button>
+        <button type="button" class="primary" data-account-reset-pass="${user.id}">Сбросить пароль</button>
+      </div>
     </div>
   `,
   );
@@ -1369,6 +1388,44 @@ function renderAccounts() {
         });
         showToast("Роль обновлена", "success");
         await refreshAdminData();
+      } catch (error) {
+        showToast(error.message, "danger");
+      }
+    });
+  });
+  wrap.querySelectorAll("[data-account-gen-pass]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = button.dataset.accountGenPass;
+      const input = wrap.querySelector(`[data-account-password="${id}"]`);
+      if (!input) return;
+      const generated = randomPassword();
+      input.type = "text";
+      input.value = generated;
+      showToast("Пароль сгенерирован — нажмите «Сбросить пароль»", "neutral", 6000);
+    });
+  });
+  wrap.querySelectorAll("[data-account-reset-pass]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.accountResetPass;
+      const input = wrap.querySelector(`[data-account-password="${id}"]`);
+      const password = String(input?.value || "").trim();
+      if (password.length < 6) {
+        showToast("Введите новый пароль (не короче 6 символов)", "warning");
+        return;
+      }
+      const user = (state.platformUsers || []).find((entry) => entry.id === id);
+      const label = user?.email || user?.id || "пользователя";
+      if (!window.confirm(`Установить новый пароль для ${label}?`)) return;
+      try {
+        await api(`/api/users/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ password }),
+        });
+        if (input) {
+          input.value = "";
+          input.type = "password";
+        }
+        showToast(`Пароль для ${label} обновлён. Передайте его пользователю.`, "success", 10000);
       } catch (error) {
         showToast(error.message, "danger");
       }
