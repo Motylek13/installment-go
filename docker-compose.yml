@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: installment-postgres
+    environment:
+      POSTGRES_DB: installment
+      POSTGRES_USER: installment
+      POSTGRES_PASSWORD: installment
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U installment -d installment"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    container_name: installment-go
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ADDR: ":8080"
+      INSTALLMENT_SECRET: "dev-secret-change-me"
+      DATABASE_URL: "postgres://installment:installment@postgres:5432/installment?sslmode=disable"
+      APP_BASE_URL: "http://localhost:8080"
+      AUTH_DEV_MODE: "true"
+      # При AUTH_DEV_MODE=false и без SMTP код всё равно отдаётся в JSON (dev_code), иначе подтверждение email невозможно.
+      # При настроенном SMTP и false код только в письме; при ошибке SMTP dev_code снова попадёт в ответ.
+      # GOOGLE_CLIENT_SECRET: ""
+      # VK_CLIENT_ID: ""
+      # VK_CLIENT_SECRET: ""
+      # TELEGRAM_BOT_TOKEN: ""
+      # TELEGRAM_BOT_USERNAME: ""
+      # SMTP_HOST: ""
+      # SMTP_PORT: "587"
+      # SMTP_FROM: ""
+      # SMTP_USER: ""
+      # SMTP_PASSWORD: ""
+      # YOOKASSA_SHOP_ID: ""
+      # YOOKASSA_SECRET_KEY: ""
+    ports:
+      - "8080:8080"
+
+volumes:
+  postgres-data:

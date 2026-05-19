@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Installment Go</title>
+    <link rel="stylesheet" href="/styles.css?v=7" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark"><img src="/alien-logo.svg?v=2" alt="Installment Go" /></div>
+          <div>
+            <strong>Installment Go</strong>
+            <span>Монолит учета рассрочек</span>
+          </div>
+        </div>
+        <nav class="nav" id="nav">
+          <button data-page="dashboard" data-icon="D" class="active">Дашборд</button>
+          <button data-page="clients" data-icon="C">Клиенты</button>
+          <button data-page="merchants" data-icon="M">Магазин</button>
+          <button data-page="investors" data-icon="I">Инвесторы</button>
+          <button data-page="products" data-icon="T">Товары</button>
+          <button data-page="contracts" data-icon="R">Договоры</button>
+          <button data-page="payments" data-icon="P">Платежи</button>
+          <button data-page="notifications" data-icon="N">Уведомления</button>
+          <button data-page="clientPortal" data-icon="K">Кабинет клиента</button>
+          <button data-page="excel" data-icon="X">Excel</button>
+          <button data-page="scoring" data-icon="S">Скоринг</button>
+          <button data-page="settings" data-icon="A">Настройки</button>
+        </nav>
+        <div class="sidebar-footer">
+          <span id="apiStatus" class="pill neutral">API</span>
+          <small>Данные сохраняются в Docker volume `data`.</small>
+          <button id="toggleSidebarBtn" class="sidebar-toggle" type="button" aria-label="Свернуть меню">‹</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">MVP Backoffice</p>
+            <h1 id="pageTitle">Дашборд</h1>
+          </div>
+          <div class="account">
+            <div id="trialNotificationWrap" class="topbar-notify-wrap hidden">
+              <button id="trialNotificationBtn" class="notification-bell" type="button" aria-label="Уведомления" title="Уведомления">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 22a2.2 2.2 0 0 0 2.15-1.75H9.85A2.2 2.2 0 0 0 12 22Zm6.3-5.5V11a6.3 6.3 0 0 0-5.15-6.18V4a1.15 1.15 0 1 0-2.3 0v.82A6.3 6.3 0 0 0 5.7 11v5.5L4 18.5h16l-1.7-1.5Z" fill="currentColor"/>
+                </svg>
+                <span class="notification-dot"></span>
+              </button>
+              <div id="trialNotificationPanel" class="notification-panel hidden">
+                <div class="notification-panel-head">
+                  <strong>Пробный период</strong>
+                  <span class="notification-count">1</span>
+                </div>
+                <p class="muted">Доступно до 3 договоров и ручной ввод клиента. Полный доступ — 500 ₽/мес.</p>
+                <div id="trialNotificationMeta" class="notification-meta">Осталось договоров: 3/3</div>
+                <button type="button" id="trialNotificationPayBtn" class="secondary subscription-pay-btn">Оформить тариф</button>
+              </div>
+            </div>
+            <div id="accountInfo" class="account-info">Гость</div>
+            <button id="refreshBtn" class="secondary">Обновить</button>
+            <button id="logoutBtn" class="danger hidden">Выйти</button>
+          </div>
+        </header>
+
+        <section id="authGate" class="auth-grid">
+          <div class="panel hero">
+            <p class="eyebrow">Старт</p>
+            <h2>Войдите или создайте пользователя</h2>
+            <p>
+              После входа можно вести каталог товаров, создавать договоры рассрочки,
+              смотреть график платежей и фиксировать оплаты.
+            </p>
+          </div>
+          <div class="panel">
+            <div class="tabs">
+              <button data-auth-tab="login" class="active">Вход</button>
+              <button data-auth-tab="register">Регистрация</button>
+            </div>
+            <form id="loginForm" class="form">
+              <label>Email<input name="email" type="email" value="buyer@example.com" required /></label>
+              <label>Пароль
+                <span class="password-field">
+                  <input name="password" type="password" value="secret" required />
+                  <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                </span>
+              </label>
+              <button>Войти</button>
+              <button type="button" id="showForgotPassword" class="link">Забыли пароль?</button>
+            </form>
+            <form id="forgotPasswordForm" class="form hidden">
+              <p class="muted">Введите Gmail — мы отправим код для сброса пароля.</p>
+              <label>Gmail<input name="email" type="email" placeholder="you@gmail.com" required /></label>
+              <button>Отправить код</button>
+              <button type="button" id="backToLogin" class="link">Назад ко входу</button>
+            </form>
+            <form id="resetPasswordForm" class="form hidden">
+              <label>Gmail<input name="email" type="email" placeholder="you@gmail.com" required /></label>
+              <label>Код из письма<input name="code" inputmode="numeric" pattern="[0-9]{6}" required /></label>
+              <label>Новый пароль
+                <span class="password-field">
+                  <input name="new_password" type="password" minlength="6" required />
+                  <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                </span>
+              </label>
+              <button>Сбросить пароль</button>
+              <button type="button" id="backToForgot" class="link">Отправить код заново</button>
+            </form>
+            <form id="registerForm" class="form hidden">
+              <label>Email<input name="email" type="email" placeholder="you@mail.ru" autocomplete="email" required /></label>
+              <p class="muted">Любой email: mail.ru, yandex.ru, gmail.com и др. Адреса @example.com — только для демо.</p>
+              <label>Пароль
+                <span class="password-field">
+                  <input name="password" type="password" value="secret" required />
+                  <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                </span>
+              </label>
+              <div class="grid two">
+                <label>Имя<input name="first_name" value="Ivan" required /></label>
+                <label>Фамилия<input name="last_name" value="Seller" required /></label>
+              </div>
+              <label>Название магазина<input name="store_name" value="Мой магазин" required /></label>
+              <label>Телефон<input name="phone" placeholder="+7..." /></label>
+              <button>Создать аккаунт продавца</button>
+            </form>
+            <div id="oauthProviders" class="oauth-providers hidden">
+              <p class="muted oauth-divider">или войти через</p>
+              <div class="oauth-buttons">
+                <a id="oauthGoogle" class="oauth-btn google hidden" href="/api/auth/oauth/google/start">Google</a>
+                <a id="oauthVK" class="oauth-btn vk hidden" href="/api/auth/oauth/vk/start">VK</a>
+                <div id="oauthTelegramWrap" class="hidden"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="emailGate" class="auth-grid hidden">
+          <div class="panel hero">
+            <p class="eyebrow" id="emailGateEyebrow">Подтверждение email</p>
+            <h2 id="emailGateTitle">Подтвердите email для работы</h2>
+            <p id="emailGateText">
+              Мы отправим код на указанный адрес. Без подтверждения платформа недоступна.
+              Любой email: mail.ru, yandex.ru, gmail.com и др.
+            </p>
+          </div>
+          <div class="panel">
+            <form id="bindEmailForm" class="form">
+              <label>Gmail<input name="email" type="email" placeholder="you@gmail.com" required /></label>
+              <button type="button" id="sendEmailCodeBtn">Отправить код</button>
+            </form>
+            <form id="verifyEmailForm" class="form hidden">
+              <p id="verifyEmailHint" class="muted"></p>
+              <div id="verifyEmailDevCode" class="verify-email-dev-code hidden" role="status" aria-live="polite"></div>
+              <label>Код из письма<input name="code" inputmode="numeric" pattern="[0-9]{6}" required /></label>
+              <input type="hidden" name="email" />
+              <button id="verifyEmailSubmitBtn">Подтвердить email</button>
+              <button type="button" id="resendVerifyCodeBtn" class="link">Отправить код повторно</button>
+              <button type="button" id="changeBindEmail" class="link">Изменить адрес</button>
+            </form>
+          </div>
+        </section>
+
+        <section id="appContent" class="hidden">
+          <section id="page-dashboard" class="page active">
+            <div id="metrics" class="metrics"></div>
+            <div class="panel dashboard-analytics">
+              <div class="panel-head">
+                <div>
+                  <h2>Аналитика по месяцам</h2>
+                  <p class="muted">Сравнение выбранного месяца с предыдущим и динамика по ключевым показателям.</p>
+                </div>
+                <label class="compact-label">Месяц
+                  <select id="dashboardMonth"></select>
+                </label>
+              </div>
+              <div id="dashboardComparison" class="comparison-grid"></div>
+              <div class="analytics-grid">
+                <div>
+                  <h3>Динамика за 6 месяцев</h3>
+                  <div id="dashboardTrend" class="bar-chart"></div>
+                </div>
+                <div>
+                  <h3>Структура дохода</h3>
+                  <div id="dashboardBreakdown" class="breakdown"></div>
+                </div>
+              </div>
+            </div>
+            <div class="grid two">
+              <div class="panel">
+                <div class="panel-head">
+                  <h2>Последние договоры</h2>
+                  <button class="link" data-go="contracts">Все договоры</button>
+                </div>
+                <div id="recentContracts" class="list"></div>
+              </div>
+              <div class="panel">
+                <div class="panel-head">
+                  <h2>Быстрый сценарий</h2>
+                </div>
+                <ol class="steps">
+                  <li>Настройте свой магазин.</li>
+                  <li>Добавьте товар с условиями рассрочки.</li>
+                  <li>Найдите клиента в общей базе или добавьте нового.</li>
+                  <li>Создайте договор, примите оплату и оставьте отзыв.</li>
+                </ol>
+              </div>
+            </div>
+          </section>
+
+          <section id="page-clients" class="page">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Мои клиенты</h2>
+              </div>
+              <p id="clientsHint" class="muted"></p>
+              <div id="usersTable" class="table-wrap"></div>
+            </div>
+          </section>
+
+          <section id="page-merchants" class="page">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Мой магазин</h2>
+              </div>
+              <p class="muted">Магазин создаётся автоматически при регистрации. Здесь можно изменить название и контакты.</p>
+              <form id="merchantForm" class="form hidden">
+                <label>Название<input name="name" value="Demo Store" required /></label>
+                <label>Email<input name="email" type="email" value="store@example.com" /></label>
+                <label>Телефон<input name="phone" /></label>
+                <label>Описание<textarea name="description"></textarea></label>
+                <button>Создать продавца</button>
+              </form>
+              <div id="merchantList" class="list"></div>
+            </div>
+          </section>
+
+          <section id="page-investors" class="page">
+            <div class="grid two">
+              <div class="panel">
+                <h2>Новый инвестор</h2>
+                <form id="investorForm" class="form">
+                  <label>Имя / фонд<input name="name" value="Investor One" required /></label>
+                  <label>Email<input name="email" type="email" value="investor@example.com" /></label>
+                  <label>Телефон<input name="phone" /></label>
+                  <label>Баланс для вложений<input name="balance" type="number" step="0.01" value="10000" /></label>
+                  <button>Создать инвестора</button>
+                </form>
+              </div>
+              <div class="panel">
+                <h2>Инвесторы</h2>
+                <div id="investorList" class="list"></div>
+              </div>
+            </div>
+          </section>
+
+          <section id="page-products" class="page">
+            <div class="grid two">
+              <div class="panel">
+                <h2>Новый товар</h2>
+                <form id="productForm" class="form">
+                  <label>Магазин<select name="merchant_id" id="productMerchant" required></select></label>
+                  <label>Название<input name="name" value="Laptop" required /></label>
+                  <label>Описание<textarea name="description"></textarea></label>
+                  <div class="grid two">
+                    <label>Цена, ₽<input name="price" type="number" step="0.01" value="120000" required /></label>
+                    <label>Мин. взнос, ₽<input name="min_down_payment" type="number" step="0.01" value="10000" /></label>
+                  </div>
+                  <div class="grid two">
+                    <label>Мин. месяцев<input name="min_installment_period" type="number" value="3" /></label>
+                    <label>Макс. месяцев<input name="max_installment_period" type="number" value="12" /></label>
+                  </div>
+                  <label>Наценки по срокам
+                    <textarea name="installment_terms" placeholder="3:10&#10;6:18&#10;12:30">3:10
+6:18
+12:30</textarea>
+                  </label>
+                  <button>Создать товар</button>
+                </form>
+              </div>
+              <div class="panel">
+                <h2>Каталог</h2>
+                <div id="productList" class="catalog"></div>
+              </div>
+            </div>
+          </section>
+
+          <section id="page-contracts" class="page">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Договоры</h2>
+                <button id="toggleContractFormBtn">Новый договор</button>
+              </div>
+              <p class="muted">Выберите договор из списка, чтобы открыть карточку справа. Создание договора вынесено в отдельную форму по кнопке.</p>
+            </div>
+
+            <div id="contractCreatePanel" class="panel hidden">
+              <div class="panel-head">
+                <h2>Новый договор</h2>
+                <button id="closeContractFormBtn" class="secondary" type="button">Закрыть</button>
+              </div>
+                <form id="contractForm" class="form">
+                  <p id="contractTrialHint" class="muted hidden"></p>
+                  <label>Поиск клиента<input id="contractClientSearch" placeholder="Имя, телефон, паспорт, email" /></label>
+                  <input type="hidden" name="client_id" id="contractClient" />
+                  <div id="clientSuggestions" class="suggestions empty">Начните вводить клиента или заполните нового ниже.</div>
+                  <div class="passport-box">
+                    <h3>Заполнить по паспорту РФ</h3>
+                    <div class="grid two">
+                      <label>Первая страница паспорта
+                        <span class="file-picker">
+                          <input id="passportMainPage" type="file" accept="image/*" />
+                          <span class="file-button">Выбрать фото</span>
+                          <span class="file-name" id="passportMainPageName">Файл не выбран</span>
+                        </span>
+                      </label>
+                      <label>Страница с пропиской
+                        <span class="file-picker">
+                          <input id="passportRegistrationPage" type="file" accept="image/*" />
+                          <span class="file-button">Выбрать фото</span>
+                          <span class="file-name" id="passportRegistrationPageName">Файл не выбран</span>
+                        </span>
+                      </label>
+                    </div>
+                    <button id="extractPassportBtn" type="button" class="secondary">Распознать и заполнить</button>
+                    <div id="passportResult" class="empty">Загрузите две фотографии, чтобы попробовать автозаполнение.</div>
+                  </div>
+                  <div class="grid two">
+                    <label>Имя нового клиента<input name="client_first_name" id="clientFirstName" placeholder="если клиента нет в базе" /></label>
+                    <label>Фамилия нового клиента<input name="client_last_name" id="clientLastName" /></label>
+                  </div>
+                  <div class="grid two">
+                    <label>Телефон<input name="client_phone" id="clientPhone" /></label>
+                    <label>Паспорт / ИИН<input name="client_passport" id="clientPassport" /></label>
+                  </div>
+                  <div class="grid two">
+                    <label>Кем выдан<input name="client_passport_issued_by" id="clientPassportIssuedBy" /></label>
+                    <label>Дата выдачи<input name="client_passport_issue_date" id="clientPassportIssueDate" /></label>
+                  </div>
+                  <label>Адрес клиента<input name="client_address" id="clientAddress" /></label>
+                  <label>Поиск товара<input id="contractProductSearch" placeholder="Название, описание, цена" /></label>
+                  <input type="hidden" name="product_id" id="contractProduct" />
+                  <div id="productSuggestions" class="suggestions empty">Начните вводить товар или заполните разовый товар ниже.</div>
+                  <div id="productTermsHint" class="empty">Выберите товар, чтобы применить его параметры рассрочки.</div>
+                  <div class="grid two">
+                    <label>Разовый товар<input name="adhoc_product_name" placeholder="если товара нет в базе" /></label>
+                    <label>Цена разового товара, ₽<input name="adhoc_product_price" type="number" step="0.01" /></label>
+                  </div>
+                  <div class="grid two">
+                    <label>Инвестор<select name="investor_id" id="contractInvestor"></select></label>
+                    <label>Доля инвестора, %<input name="investor_share" type="number" step="0.01" value="100" /></label>
+                  </div>
+                  <div class="grid two">
+                    <label>Срок, месяцев<input name="term_months" id="contractTermMonths" type="number" value="6" required /></label>
+                    <label>Первый взнос, ₽<input name="down_payment" id="contractDownPayment" type="number" step="0.01" value="20000" /></label>
+                  </div>
+                  <div class="grid two">
+                    <label>Наценка, %<input name="interest_rate" id="contractInterestRate" type="number" step="0.01" value="18" /></label>
+                    <label>Кредитный лимит, ₽<input name="credit_limit" type="number" step="0.01" value="500000" /></label>
+                  </div>
+                  <label>Заметка<textarea name="notes"></textarea></label>
+                  <button>Создать договор</button>
+                </form>
+            </div>
+
+            <div class="contracts-workspace">
+              <div class="panel">
+                <div class="panel-head">
+                  <h2>Список договоров</h2>
+                  <button id="toggleContractFiltersBtn" class="secondary" type="button">Фильтры</button>
+                </div>
+                <label>Поиск договора<input id="contractSearch" placeholder="Номер, клиент, товар, телефон" /></label>
+                <div id="contractFilters" class="filters hidden">
+                  <label>Статус
+                    <select id="contractStatusFilter">
+                      <option value="">Все</option>
+                      <option value="active">Активные</option>
+                      <option value="overdue">Просроченные</option>
+                      <option value="completed">Завершенные</option>
+                      <option value="cancelled">Отмененные</option>
+                    </select>
+                  </label>
+                  <label>Мин. остаток<input id="contractMinRemaining" type="number" step="0.01" placeholder="0" /></label>
+                  <label>Макс. остаток<input id="contractMaxRemaining" type="number" step="0.01" placeholder="500000" /></label>
+                </div>
+                <div id="contractList" class="list"></div>
+              </div>
+
+              <div id="contractSidePanel" class="panel contract-side-panel">
+                <div class="panel-head">
+                  <h2>Карточка договора</h2>
+                  <div class="account">
+                    <span id="contractDetailBadge" class="pill neutral">Не выбран</span>
+                    <button id="closeContractDetailBtn" class="secondary" type="button">Закрыть</button>
+                  </div>
+                </div>
+                <div id="contractDetailPanel" class="empty">Нажмите на договор, чтобы открыть все связанные данные.</div>
+                <div class="panel-head section-gap">
+                  <h2>График платежей</h2>
+                  <span id="selectedContractBadge" class="pill neutral">Не выбран</span>
+                </div>
+                <div id="schedulePanel" class="table-wrap empty">Выберите договор в списке.</div>
+              </div>
+            </div>
+          </section>
+
+          <section id="page-payments" class="page">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Платежи</h2>
+                <span class="pill neutral">Нажмите на платеж</span>
+              </div>
+              <label>Поиск платежа<input id="paymentSearch" placeholder="Номер, договор, клиент, товар, сумма" /></label>
+              <div id="paymentsTable" class="table-wrap"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Карточка платежа</h2>
+                <span id="paymentDetailBadge" class="pill neutral">Не выбран</span>
+              </div>
+              <div id="paymentDetailPanel" class="empty">Выберите платеж из списка.</div>
+            </div>
+          </section>
+
+          <section id="page-notifications" class="page">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Уведомления по платежам</h2>
+                <div class="account">
+                  <label>Дней вперед<input id="notificationDays" type="number" value="3" min="0" /></label>
+                  <button id="loadNotificationsBtn" class="secondary">Показать</button>
+                </div>
+              </div>
+              <div id="notificationList" class="list"></div>
+            </div>
+          </section>
+
+          <section id="page-clientPortal" class="page">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Кабинет клиента</h2>
+                <span class="pill neutral">Видит только свои рассрочки</span>
+              </div>
+              <div id="clientPortalPanel" class="list"></div>
+            </div>
+          </section>
+
+          <section id="page-excel" class="page">
+            <div class="grid two">
+              <div class="panel">
+                <h2>Экспорт в Excel</h2>
+                <p class="muted">Скачивает клиентов, продавцов, инвесторов, товары, договоры, графики и платежи по отдельным листам.</p>
+                <button id="exportExcelBtn">Скачать Excel</button>
+              </div>
+              <div class="panel">
+                <h2>Импорт из Excel</h2>
+                <p class="muted">Поддерживаются листы Clients, Investors, Merchants, Products, Contracts с такими же заголовками, как в экспорте.</p>
+                <form id="importExcelForm" class="form">
+                  <label>Excel файл<input id="importExcelFile" type="file" accept=".xlsx" required /></label>
+                  <button>Загрузить Excel</button>
+                </form>
+                <div id="importExcelResult" class="empty">Файл еще не загружался.</div>
+              </div>
+            </div>
+          </section>
+
+          <section id="page-scoring" class="page">
+            <div class="grid two">
+              <div class="panel">
+                <h2>Проверка лимита</h2>
+                <form id="scoringForm" class="form">
+                  <label>Клиент<select name="client_id" id="scoringClient"></select></label>
+                  <label>Запрошенная сумма<input name="requested_amount" type="number" step="0.01" value="1000" /></label>
+                  <label>Кредитный лимит<input name="credit_limit" type="number" step="0.01" value="5000" /></label>
+                  <button>Проверить</button>
+                </form>
+              </div>
+              <div class="panel">
+                <h2>Результат</h2>
+                <div id="scoringResult" class="empty">Проверка еще не запускалась.</div>
+              </div>
+            </div>
+          </section>
+
+          <section id="page-settings" class="page">
+            <div class="grid two">
+              <div class="panel">
+                <h2>Аккаунт</h2>
+                <div id="accountSettings" class="list"></div>
+                <div id="linkedAccounts" class="linked-accounts"></div>
+              </div>
+              <div class="panel">
+                <h2>Смена пароля</h2>
+                <form id="changePasswordForm" class="form">
+                  <label>Текущий пароль
+                    <span class="password-field">
+                      <input name="current_password" type="password" />
+                      <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                    </span>
+                  </label>
+                  <label>Новый пароль
+                    <span class="password-field">
+                      <input name="new_password" type="password" minlength="6" required />
+                      <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                    </span>
+                  </label>
+                  <button>Изменить пароль</button>
+                </form>
+                <p class="muted">Если вы входили только через VK/Telegram/Google, задайте пароль через «Забыли пароль?» на экране входа.</p>
+              </div>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <div id="investorModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="panel-head">
+          <h2>Редактировать инвестора</h2>
+          <button id="closeInvestorModalBtn" class="secondary" type="button">Закрыть</button>
+        </div>
+        <form id="investorEditForm" class="form">
+          <input type="hidden" name="id" id="editInvestorId" />
+          <label>Имя / фонд<input name="name" id="editInvestorName" required /></label>
+          <label>Email<input name="email" id="editInvestorEmail" type="email" /></label>
+          <label>Телефон<input name="phone" id="editInvestorPhone" /></label>
+          <label>Баланс, ₽<input name="balance" id="editInvestorBalance" type="number" step="0.01" /></label>
+          <button>Сохранить</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="merchantModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="panel-head">
+          <h2>Редактировать продавца</h2>
+          <button id="closeMerchantModalBtn" class="secondary" type="button">Закрыть</button>
+        </div>
+        <form id="merchantEditForm" class="form">
+          <input type="hidden" name="id" id="editMerchantId" />
+          <label>Название<input name="name" id="editMerchantName" required /></label>
+          <label>Email<input name="email" id="editMerchantEmail" type="email" /></label>
+          <label>Телефон<input name="phone" id="editMerchantPhone" /></label>
+          <label>Описание<textarea name="description" id="editMerchantDescription"></textarea></label>
+          <button>Сохранить</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="productModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="panel-head">
+          <h2>Редактировать товар</h2>
+          <button id="closeProductModalBtn" class="secondary" type="button">Закрыть</button>
+        </div>
+        <form id="productEditForm" class="form">
+          <input type="hidden" name="id" id="editProductId" />
+          <label>Название<input name="name" id="editProductName" required /></label>
+          <label>Цена, ₽<input name="price" id="editProductPrice" type="number" step="0.01" /></label>
+          <label>Мин. взнос, ₽<input name="min_down_payment" id="editProductDownPayment" type="number" step="0.01" /></label>
+          <div class="grid two">
+            <label>Мин. месяцев<input name="min_installment_period" id="editProductMinMonths" type="number" /></label>
+            <label>Макс. месяцев<input name="max_installment_period" id="editProductMaxMonths" type="number" /></label>
+          </div>
+          <label>Наценки по срокам<textarea name="installment_terms" id="editProductTerms"></textarea></label>
+          <label>Описание<textarea name="description" id="editProductDescription"></textarea></label>
+          <button>Сохранить</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="clientModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="panel-head">
+          <h2>Редактировать клиента</h2>
+          <button id="closeClientModalBtn" class="secondary" type="button">Закрыть</button>
+        </div>
+        <form id="clientEditForm" class="form">
+          <input type="hidden" name="id" id="editClientId" />
+          <div class="grid two">
+            <label>Имя<input name="first_name" id="editClientFirstName" required /></label>
+            <label>Фамилия<input name="last_name" id="editClientLastName" required /></label>
+          </div>
+          <label>Email<input name="email" id="editClientEmail" type="email" /></label>
+          <label>Телефон<input name="phone" id="editClientPhone" /></label>
+          <label>Паспорт / ИИН<input name="passport" id="editClientPassport" /></label>
+          <label>Адрес<input name="address" id="editClientAddress" /></label>
+          <button>Сохранить</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <div id="trialWelcomePopup" class="trial-welcome hidden" aria-live="polite">
+      <div class="trial-welcome-card">
+        <p class="eyebrow">Добро пожаловать</p>
+        <strong>Пробный доступ активен</strong>
+        <p class="muted">Доступно до 3 договоров и ручной ввод клиента. Полный доступ — 500 ₽/мес.</p>
+      </div>
+    </div>
+    <script src="/app.js?v=7"></script>
+  </body>
+</html>

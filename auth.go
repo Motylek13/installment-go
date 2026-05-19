@@ -1,0 +1,1296 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net/http"
+	"net/smtp"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
+)
+
+type oauthState struct {
+	Provider  string
+	UserID    string
+	ExpiresAt time.Time
+}
+
+func isGmailAddress(email string) bool {
+	email = strings.ToLower(strings.TrimSpace(email))
+	return strings.HasSuffix(email, "@gmail.com") || strings.HasSuffix(email, "@googlemail.com")
+}
+
+func isValidEmail(email string) bool {
+	email = strings.TrimSpace(email)
+	if email == "" || !strings.Contains(email, "@") {
+		return false
+	}
+	parts := strings.Split(email, "@")
+	return len(parts) == 2 && parts[0] != "" && parts[1] != "" && strings.Contains(parts[1], ".")
+}
+
+func userPlatformReady(user *User) bool {
+	if user == nil {
+		return false
+	}
+	if user.IsTest || isTestEmail(user.Email) {
+		return true
+	}
+	return user.EmailVerified && isValidEmail(user.Email)
+}
+
+func publicUser(user *User) *User {
+	if user == nil {
+		return nil
+	}
+	copy := *user
+	copy.PasswordHash = ""
+	return &copy
+}
+
+func (a *App) authPayload(user *User, merchant *Merchant) map[string]any {
+	payload := map[string]any{
+		"user":                     publicUser(user),
+		"token":                    a.issueToken(user.ID, 24*time.Hour),
+		"platform_ready":           userPlatformReady(user),
+		"needs_email_verification": !userPlatformReady(user),
+	}
+	if merchant != nil {
+		payload["merchant"] = merchant
+	}
+	return payload
+}
+
+func authDevMode() bool {
+	smtpConfigured := strings.TrimSpace(os.Getenv("SMTP_HOST")) != ""
+	if v := strings.TrimSpace(os.Getenv("AUTH_DEV_MODE")); v != "" {
+		if v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes") {
+			return true
+		}
+		if v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "no") {
+			// Явно выключили dev, но без SMTP письма не уйдут — оставляем выдачу кода в API
+			if !smtpConfigured {
+				return true
+			}
+			return false
+		}
+	}
+	return !smtpConfigured
+}
+
+func exposeAuthCodeInAPI(devCode string, sendErr error) bool {
+	return devCode != "" && (authDevMode() || sendErr != nil)
+}
+
+func appBaseURL() string {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
+	if base == "" {
+		return "http://localhost:8080"
+	}
+	return base
+}
+
+func (a *App) handleAuth(w http.ResponseWriter, r *http.Request, parts []string) {
+	if len(parts) < 3 {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	switch parts[2] {
+	case "register":
+		a.authRegister(w, r)
+	case "login":
+		a.authLogin(w, r)
+	case "providers":
+		a.authProviders(w, r)
+	case "session":
+		a.authSession(w, r)
+	case "oauth":
+		if len(parts) < 4 {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		a.authOAuth(w, r, parts[3:])
+	case "email":
+		if len(parts) < 4 {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		a.authEmail(w, r, parts[3])
+	case "password":
+		if len(parts) < 4 {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		a.authPassword(w, r, parts[3])
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (a *App) authProviders(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"google":   strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",
+		"vk":       strings.TrimSpace(os.Getenv("VK_CLIENT_ID")) != "",
+		"telegram": strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")) != "" && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")) != "",
+		"telegram_bot_username": strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")),
+		"gmail_required":        true,
+	})
+}
+
+func (a *App) authSession(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	user, err := a.requireUser(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	a.store.mu.RLock()
+	defer a.store.mu.RUnlock()
+	merchant := a.store.merchantForUserLocked(user.ID)
+	writeJSON(w, http.StatusOK, a.authPayload(user, merchant))
+}
+
+func (a *App) authRegister(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+		StoreName string `json:"store_name"`
+		Phone     string `json:"phone"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || req.Password == "" || req.FirstName == "" || req.LastName == "" {
+		writeError(w, http.StatusBadRequest, "email, password, first_name and last_name are required")
+		return
+	}
+	if len(req.Password) < 6 {
+		writeError(w, http.StatusBadRequest, "пароль должен быть не короче 6 символов")
+		return
+	}
+	if !isValidEmail(email) {
+		writeError(w, http.StatusBadRequest, "укажите корректный email")
+		return
+	}
+
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	for _, u := range a.store.Users {
+		if strings.EqualFold(u.Email, email) {
+			writeError(w, http.StatusConflict, "email already registered")
+			return
+		}
+	}
+	now := time.Now().UTC()
+	user := &User{
+		ID:           newID(),
+		Email:        email,
+		PasswordHash: hashPassword(req.Password),
+		Role:         "seller",
+		FirstName:    strings.TrimSpace(req.FirstName),
+		LastName:     strings.TrimSpace(req.LastName),
+		Phone:        strings.TrimSpace(req.Phone),
+		PendingEmail: email,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if isTestEmail(email) {
+		user.IsTest = true
+		user.EmailVerified = true
+	}
+	a.store.Users[user.ID] = user
+	merchant := a.createSellerMerchantLocked(user, req.StoreName, email, req.Phone, now)
+	var devCode string
+	var sendErr error
+	if !user.EmailVerified {
+		devCode, sendErr = a.issueAuthCodeLocked(user.ID, email, "email_verify")
+	}
+	if err := a.store.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	payload := a.authPayload(user, merchant)
+	if exposeAuthCodeInAPI(devCode, sendErr) {
+		payload["dev_code"] = devCode
+	}
+	writeJSON(w, http.StatusCreated, payload)
+}
+
+func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	a.store.mu.RLock()
+	var user *User
+	for _, u := range a.store.Users {
+		if strings.EqualFold(u.Email, email) {
+			user = u
+			break
+		}
+	}
+	merchant := (*Merchant)(nil)
+	if user != nil {
+		merchant = a.store.merchantForUserLocked(user.ID)
+	}
+	a.store.mu.RUnlock()
+	if user == nil || user.PasswordHash == "" || !checkPassword(user.PasswordHash, req.Password) {
+		writeError(w, http.StatusUnauthorized, "invalid email or password")
+		return
+	}
+	writeJSON(w, http.StatusOK, a.authPayload(user, merchant))
+}
+
+func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
+	user, err := a.requireUser(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	switch action {
+	case "send-code":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Email string `json:"email"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		email := strings.ToLower(strings.TrimSpace(req.Email))
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		pending := strings.ToLower(strings.TrimSpace(user.PendingEmail))
+		if pending != "" && (email == "" || strings.EqualFold(email, pending)) {
+			email = pending
+		}
+		if email == "" {
+			writeError(w, http.StatusBadRequest, "укажите email")
+			return
+		}
+		oauthBind := pending == "" || !strings.EqualFold(email, pending)
+		if oauthBind && !isGmailAddress(email) {
+			writeError(w, http.StatusBadRequest, "можно привязать только Gmail (@gmail.com)")
+			return
+		}
+		if !isValidEmail(email) {
+			writeError(w, http.StatusBadRequest, "укажите корректный email")
+			return
+		}
+		for _, u := range a.store.Users {
+			if u.ID != user.ID && strings.EqualFold(u.Email, email) && u.EmailVerified {
+				writeError(w, http.StatusConflict, "этот email уже используется")
+				return
+			}
+		}
+		user.PendingEmail = email
+		user.UpdatedAt = time.Now().UTC()
+		code, sendErr := a.issueAuthCodeLocked(user.ID, email, "email_verify")
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		resp := map[string]any{"message": "код отправлен на email", "email": email}
+		if exposeAuthCodeInAPI(code, sendErr) {
+			resp["dev_code"] = code
+		}
+		writeJSON(w, http.StatusOK, resp)
+	case "verify":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Email string `json:"email"`
+			Code  string `json:"code"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		email := strings.ToLower(strings.TrimSpace(req.Email))
+		code := strings.TrimSpace(req.Code)
+		if email == "" || code == "" {
+			writeError(w, http.StatusBadRequest, "email and code are required")
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		if !a.verifyAuthCodeLocked(user.ID, email, code, "email_verify") {
+			writeError(w, http.StatusBadRequest, "неверный или просроченный код")
+			return
+		}
+		for _, u := range a.store.Users {
+			if u.ID != user.ID && strings.EqualFold(u.Email, email) {
+				writeError(w, http.StatusConflict, "этот email уже используется")
+				return
+			}
+		}
+		user.Email = email
+		user.PendingEmail = ""
+		user.EmailVerified = true
+		user.UpdatedAt = time.Now().UTC()
+		if merchant := a.store.merchantForUserLocked(user.ID); merchant != nil {
+			merchant.Email = email
+			merchant.UpdatedAt = user.UpdatedAt
+		}
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, a.authPayload(user, a.store.merchantForUserLocked(user.ID)))
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string) {
+	switch action {
+	case "forgot":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Email string `json:"email"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		email := strings.ToLower(strings.TrimSpace(req.Email))
+		if email == "" {
+			writeError(w, http.StatusBadRequest, "email is required")
+			return
+		}
+		a.store.mu.Lock()
+		var user *User
+		for _, u := range a.store.Users {
+			if strings.EqualFold(u.Email, email) {
+				user = u
+				break
+			}
+		}
+		var devCode string
+		var sendErr error
+		if user != nil && user.PasswordHash != "" {
+			devCode, sendErr = a.issueAuthCodeLocked(user.ID, email, "password_reset")
+		}
+		_ = a.store.saveLocked()
+		a.store.mu.Unlock()
+		resp := map[string]any{"message": "если аккаунт существует, код отправлен на почту"}
+		if exposeAuthCodeInAPI(devCode, sendErr) {
+			resp["dev_code"] = devCode
+		}
+		writeJSON(w, http.StatusOK, resp)
+	case "reset":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Email       string `json:"email"`
+			Code        string `json:"code"`
+			NewPassword string `json:"new_password"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		email := strings.ToLower(strings.TrimSpace(req.Email))
+		code := strings.TrimSpace(req.Code)
+		if email == "" || code == "" || req.NewPassword == "" {
+			writeError(w, http.StatusBadRequest, "email, code and new_password are required")
+			return
+		}
+		if len(req.NewPassword) < 6 {
+			writeError(w, http.StatusBadRequest, "пароль должен быть не короче 6 символов")
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		var user *User
+		for _, u := range a.store.Users {
+			if strings.EqualFold(u.Email, email) {
+				user = u
+				break
+			}
+		}
+		if user == nil || !a.verifyAuthCodeLocked(user.ID, email, code, "password_reset") {
+			writeError(w, http.StatusBadRequest, "неверный или просроченный код")
+			return
+		}
+		user.PasswordHash = hashPassword(req.NewPassword)
+		user.UpdatedAt = time.Now().UTC()
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"message": "пароль обновлён"})
+	case "change":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		user, err := a.requireUser(r)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		var req struct {
+			CurrentPassword string `json:"current_password"`
+			NewPassword     string `json:"new_password"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if len(req.NewPassword) < 6 {
+			writeError(w, http.StatusBadRequest, "новый пароль должен быть не короче 6 символов")
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		found := a.store.Users[user.ID]
+		if found == nil {
+			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		if found.PasswordHash != "" && !checkPassword(found.PasswordHash, req.CurrentPassword) {
+			writeError(w, http.StatusUnauthorized, "неверный текущий пароль")
+			return
+		}
+		found.PasswordHash = hashPassword(req.NewPassword)
+		found.UpdatedAt = time.Now().UTC()
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"message": "пароль изменён"})
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (a *App) authOAuth(w http.ResponseWriter, r *http.Request, parts []string) {
+	if len(parts) < 2 {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	provider := parts[0]
+	action := parts[1]
+	switch provider {
+	case "google", "vk":
+		if len(parts) >= 3 && action == "link" && parts[2] == "start" {
+			a.oauthLinkStart(w, r, provider)
+			return
+		}
+		if action == "unlink" && r.Method == http.MethodPost {
+			a.oauthUnlink(w, r, provider)
+			return
+		}
+		switch action {
+		case "start":
+			a.oauthStart(w, r, provider)
+		case "callback":
+			a.oauthCallback(w, r, provider)
+		default:
+			writeError(w, http.StatusNotFound, "not found")
+		}
+	case "telegram":
+		if action == "login" && r.Method == http.MethodPost {
+			a.oauthTelegram(w, r)
+			return
+		}
+		if action == "link" && r.Method == http.MethodPost {
+			a.oauthTelegramLink(w, r)
+			return
+		}
+		if action == "unlink" && r.Method == http.MethodPost {
+			a.oauthUnlink(w, r, "telegram")
+			return
+		}
+		writeError(w, http.StatusNotFound, "not found")
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (a *App) oauthStart(w http.ResponseWriter, r *http.Request, provider string) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	state := randomHex(16)
+	a.oauthMu.Lock()
+	a.oauthStates[state] = oauthState{Provider: provider, ExpiresAt: time.Now().Add(10 * time.Minute)}
+	a.oauthMu.Unlock()
+
+	switch provider {
+	case "google":
+		cfg := a.googleOAuthConfig()
+		if cfg.ClientID == "" {
+			writeError(w, http.StatusServiceUnavailable, "Google OAuth не настроен")
+			return
+		}
+		http.Redirect(w, r, cfg.AuthCodeURL(state, oauth2.AccessTypeOffline), http.StatusFound)
+	case "vk":
+		clientID := strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))
+		if clientID == "" {
+			writeError(w, http.StatusServiceUnavailable, "VK OAuth не настроен")
+			return
+		}
+		redirectURI := appBaseURL() + "/api/auth/oauth/vk/callback"
+		q := url.Values{}
+		q.Set("client_id", clientID)
+		q.Set("redirect_uri", redirectURI)
+		q.Set("response_type", "code")
+		q.Set("scope", "email")
+		q.Set("state", state)
+		q.Set("v", "5.131")
+		http.Redirect(w, r, "https://oauth.vk.com/authorize?"+q.Encode(), http.StatusFound)
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider string) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	state := r.URL.Query().Get("state")
+	oauthStateEntry, ok := a.consumeOAuthState(state, provider)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid oauth state")
+		return
+	}
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "missing oauth code")
+		return
+	}
+
+	var profile oauthProfile
+	var err error
+	switch provider {
+	case "google":
+		profile, err = a.fetchGoogleProfile(r.Context(), code)
+	case "vk":
+		profile, err = a.fetchVKProfile(code)
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if oauthStateEntry.UserID != "" {
+		user, err := a.linkOAuthToUser(oauthStateEntry.UserID, profile)
+		if err != nil {
+			redirectURL := fmt.Sprintf("%s/?link=%s&status=error&message=%s", appBaseURL(), provider, url.QueryEscape(err.Error()))
+			http.Redirect(w, r, redirectURL, http.StatusFound)
+			return
+		}
+		redirectURL := fmt.Sprintf("%s/?link=%s&status=success", appBaseURL(), provider)
+		http.Redirect(w, r, redirectURL, http.StatusFound)
+		_ = user
+		return
+	}
+	user, merchant, token, err := a.loginOrCreateOAuthUser(profile)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_ = user
+	_ = merchant
+	redirectURL := fmt.Sprintf("%s/?auth_token=%s", appBaseURL(), url.QueryEscape(token))
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+type oauthProfile struct {
+	Provider      string
+	ProviderID    string
+	Email         string
+	EmailVerified bool
+	FirstName     string
+	LastName      string
+	Phone         string
+}
+
+func (a *App) loginOrCreateOAuthUser(profile oauthProfile) (*User, *Merchant, string, error) {
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	now := time.Now().UTC()
+	var user *User
+	for _, u := range a.store.Users {
+		switch profile.Provider {
+		case "google":
+			if u.GoogleID == profile.ProviderID {
+				user = u
+			}
+		case "vk":
+			if u.VKID == profile.ProviderID {
+				user = u
+			}
+		case "telegram":
+			if u.TelegramID == profile.ProviderID {
+				user = u
+			}
+		}
+		if user != nil {
+			break
+		}
+	}
+	if user == nil && profile.Email != "" {
+		for _, u := range a.store.Users {
+			if strings.EqualFold(u.Email, profile.Email) {
+				user = u
+				break
+			}
+		}
+	}
+	if user == nil {
+		user = &User{
+			ID:        newID(),
+			Role:      "seller",
+			FirstName: profile.FirstName,
+			LastName:  profile.LastName,
+			Phone:     profile.Phone,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		a.store.Users[user.ID] = user
+		a.createSellerMerchantLocked(user, "", profile.Email, profile.Phone, now)
+	}
+	switch profile.Provider {
+	case "google":
+		user.GoogleID = profile.ProviderID
+	case "vk":
+		user.VKID = profile.ProviderID
+	case "telegram":
+		user.TelegramID = profile.ProviderID
+	}
+	if profile.FirstName != "" {
+		user.FirstName = profile.FirstName
+	}
+	if profile.LastName != "" {
+		user.LastName = profile.LastName
+	}
+	if profile.Email != "" {
+		if user.Email == "" || strings.HasSuffix(strings.ToLower(user.Email), "@pending.local") {
+			user.Email = strings.ToLower(profile.Email)
+		}
+	}
+	if profile.EmailVerified && isGmailAddress(profile.Email) {
+		user.Email = strings.ToLower(profile.Email)
+		user.EmailVerified = true
+		user.PendingEmail = ""
+	}
+	user.UpdatedAt = now
+	merchant := a.store.merchantForUserLocked(user.ID)
+	if err := a.store.saveLocked(); err != nil {
+		return nil, nil, "", err
+	}
+	if !userPlatformReady(user) && user.PendingEmail == "" && isGmailAddress(user.Email) {
+		_, _ = a.issueAuthCodeLocked(user.ID, user.Email, "email_verify")
+		_ = a.store.saveLocked()
+	}
+	return user, merchant, a.issueToken(user.ID, 24*time.Hour), nil
+}
+
+func (a *App) oauthTelegram(w http.ResponseWriter, r *http.Request) {
+	req, ok := a.parseTelegramAuthRequest(w, r)
+	if !ok {
+		return
+	}
+	profile := oauthProfile{
+		Provider:   "telegram",
+		ProviderID: req["id"],
+		FirstName:  req["first_name"],
+		LastName:   req["last_name"],
+	}
+	user, merchant, _, err := a.loginOrCreateOAuthUser(profile)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.authPayload(user, merchant))
+}
+
+func verifyTelegramAuth(data map[string]string, botToken string) bool {
+	hash := data["hash"]
+	if hash == "" {
+		return false
+	}
+	authDate, err := strconv.ParseInt(data["auth_date"], 10, 64)
+	if err != nil || time.Now().Unix()-authDate > 86400 {
+		return false
+	}
+	checkData := make(map[string]string, len(data))
+	for k, v := range data {
+		if k != "hash" {
+			checkData[k] = v
+		}
+	}
+	keys := make([]string, 0, len(checkData))
+	for k := range checkData {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var check strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			check.WriteByte('\n')
+		}
+		check.WriteString(k)
+		check.WriteByte('=')
+		check.WriteString(checkData[k])
+	}
+	secretKey := sha256.Sum256([]byte(botToken))
+	mac := hmac.New(sha256.New, secretKey[:])
+	mac.Write([]byte(check.String()))
+	expected := hex.EncodeToString(mac.Sum(nil))
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(hash)) == 1
+}
+
+func (a *App) googleOAuthConfig() *oauth2.Config {
+	return &oauth2.Config{
+		ClientID:     strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
+		ClientSecret: strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
+		RedirectURL:  appBaseURL() + "/api/auth/oauth/google/callback",
+		Scopes:       []string{"openid", "email", "profile"},
+		Endpoint:     google.Endpoint,
+	}
+}
+
+func (a *App) fetchGoogleProfile(ctx context.Context, code string) (oauthProfile, error) {
+	cfg := a.googleOAuthConfig()
+	token, err := cfg.Exchange(ctx, code)
+	if err != nil {
+		return oauthProfile{}, err
+	}
+	client := cfg.Client(ctx, token)
+	resp, err := client.Get("https://www.googleapis.com/oauth2/v2/userinfo")
+	if err != nil {
+		return oauthProfile{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return oauthProfile{}, err
+	}
+	var info struct {
+		ID            string `json:"id"`
+		Email         string `json:"email"`
+		VerifiedEmail bool   `json:"verified_email"`
+		GivenName     string `json:"given_name"`
+		FamilyName    string `json:"family_name"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return oauthProfile{}, err
+	}
+	return oauthProfile{
+		Provider:      "google",
+		ProviderID:    info.ID,
+		Email:         strings.ToLower(strings.TrimSpace(info.Email)),
+		EmailVerified: info.VerifiedEmail,
+		FirstName:     info.GivenName,
+		LastName:      info.FamilyName,
+	}, nil
+}
+
+func (a *App) fetchVKProfile(code string) (oauthProfile, error) {
+	clientID := strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))
+	clientSecret := strings.TrimSpace(os.Getenv("VK_CLIENT_SECRET"))
+	redirectURI := appBaseURL() + "/api/auth/oauth/vk/callback"
+	tokenURL := fmt.Sprintf(
+		"https://oauth.vk.com/access_token?client_id=%s&client_secret=%s&redirect_uri=%s&code=%s",
+		url.QueryEscape(clientID),
+		url.QueryEscape(clientSecret),
+		url.QueryEscape(redirectURI),
+		url.QueryEscape(code),
+	)
+	resp, err := http.Get(tokenURL)
+	if err != nil {
+		return oauthProfile{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return oauthProfile{}, err
+	}
+	var tokenResp struct {
+		UserID      int64  `json:"user_id"`
+		Email       string `json:"email"`
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+		ErrorDesc   string `json:"error_description"`
+	}
+	if err := json.Unmarshal(body, &tokenResp); err != nil {
+		return oauthProfile{}, err
+	}
+	if tokenResp.Error != "" {
+		return oauthProfile{}, fmt.Errorf("vk oauth: %s", tokenResp.ErrorDesc)
+	}
+	userURL := fmt.Sprintf(
+		"https://api.vk.com/method/users.get?user_ids=%d&fields=first_name,last_name&access_token=%s&v=5.131",
+		tokenResp.UserID, url.QueryEscape(tokenResp.AccessToken),
+	)
+	userResp, err := http.Get(userURL)
+	if err != nil {
+		return oauthProfile{}, err
+	}
+	defer userResp.Body.Close()
+	userBody, err := io.ReadAll(userResp.Body)
+	if err != nil {
+		return oauthProfile{}, err
+	}
+	var users struct {
+		Response []struct {
+			FirstName string `json:"first_name"`
+			LastName  string `json:"last_name"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(userBody, &users); err != nil {
+		return oauthProfile{}, err
+	}
+	firstName, lastName := "", ""
+	if len(users.Response) > 0 {
+		firstName = users.Response[0].FirstName
+		lastName = users.Response[0].LastName
+	}
+	return oauthProfile{
+		Provider:      "vk",
+		ProviderID:    strconv.FormatInt(tokenResp.UserID, 10),
+		Email:         strings.ToLower(strings.TrimSpace(tokenResp.Email)),
+		EmailVerified: tokenResp.Email != "" && isGmailAddress(tokenResp.Email),
+		FirstName:     firstName,
+		LastName:      lastName,
+	}, nil
+}
+
+func (a *App) consumeOAuthState(state, provider string) (oauthState, bool) {
+	a.oauthMu.Lock()
+	defer a.oauthMu.Unlock()
+	entry, ok := a.oauthStates[state]
+	if !ok || entry.Provider != provider || time.Now().After(entry.ExpiresAt) {
+		return oauthState{}, false
+	}
+	delete(a.oauthStates, state)
+	return entry, true
+}
+
+func (a *App) requirePlatformReadyUser(w http.ResponseWriter, r *http.Request) (*User, bool) {
+	user, err := a.requireUser(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return nil, false
+	}
+	if !userPlatformReady(user) {
+		writeError(w, http.StatusForbidden, "сначала подтвердите Gmail")
+		return nil, false
+	}
+	return user, true
+}
+
+func userLoginMethodsCount(user *User) int {
+	if user == nil {
+		return 0
+	}
+	count := 0
+	if user.PasswordHash != "" {
+		count++
+	}
+	if user.GoogleID != "" {
+		count++
+	}
+	if user.VKID != "" {
+		count++
+	}
+	if user.TelegramID != "" {
+		count++
+	}
+	return count
+}
+
+func (s *Store) findUserByOAuthLocked(provider, providerID string) *User {
+	for _, user := range s.Users {
+		switch provider {
+		case "google":
+			if user.GoogleID == providerID {
+				return user
+			}
+		case "vk":
+			if user.VKID == providerID {
+				return user
+			}
+		case "telegram":
+			if user.TelegramID == providerID {
+				return user
+			}
+		}
+	}
+	return nil
+}
+
+func (a *App) setOAuthProviderLocked(user *User, profile oauthProfile) error {
+	existing := a.store.findUserByOAuthLocked(profile.Provider, profile.ProviderID)
+	if existing != nil && existing.ID != user.ID {
+		return fmt.Errorf("этот аккаунт %s уже привязан к другому пользователю", strings.ToUpper(profile.Provider))
+	}
+	switch profile.Provider {
+	case "google":
+		user.GoogleID = profile.ProviderID
+	case "vk":
+		user.VKID = profile.ProviderID
+	case "telegram":
+		user.TelegramID = profile.ProviderID
+	default:
+		return fmt.Errorf("unknown provider")
+	}
+	user.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (a *App) clearOAuthProviderLocked(user *User, provider string) error {
+	switch provider {
+	case "google":
+		if user.GoogleID == "" {
+			return fmt.Errorf("Google не привязан")
+		}
+	case "vk":
+		if user.VKID == "" {
+			return fmt.Errorf("VK не привязан")
+		}
+	case "telegram":
+		if user.TelegramID == "" {
+			return fmt.Errorf("Telegram не привязан")
+		}
+	default:
+		return fmt.Errorf("unknown provider")
+	}
+	if !wouldHaveLoginMethodAfterUnlink(user, provider) {
+		return fmt.Errorf("нельзя отвязать последний способ входа")
+	}
+	switch provider {
+	case "google":
+		user.GoogleID = ""
+	case "vk":
+		user.VKID = ""
+	case "telegram":
+		user.TelegramID = ""
+	}
+	user.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func wouldHaveLoginMethodAfterUnlink(user *User, provider string) bool {
+	count := userLoginMethodsCount(user)
+	switch provider {
+	case "google":
+		if user.GoogleID != "" {
+			count--
+		}
+	case "vk":
+		if user.VKID != "" {
+			count--
+		}
+	case "telegram":
+		if user.TelegramID != "" {
+			count--
+		}
+	}
+	return count > 0
+}
+
+func (a *App) oauthLinkStart(w http.ResponseWriter, r *http.Request, provider string) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	user, ok := a.requirePlatformReadyUser(w, r)
+	if !ok {
+		return
+	}
+	switch provider {
+	case "vk":
+		clientID := strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))
+		if clientID == "" {
+			writeError(w, http.StatusServiceUnavailable, "VK OAuth не настроен")
+			return
+		}
+		state := randomHex(16)
+		a.oauthMu.Lock()
+		a.oauthStates[state] = oauthState{Provider: provider, UserID: user.ID, ExpiresAt: time.Now().Add(10 * time.Minute)}
+		a.oauthMu.Unlock()
+		redirectURI := appBaseURL() + "/api/auth/oauth/vk/callback"
+		q := url.Values{}
+		q.Set("client_id", clientID)
+		q.Set("redirect_uri", redirectURI)
+		q.Set("response_type", "code")
+		q.Set("scope", "email")
+		q.Set("state", state)
+		q.Set("v", "5.131")
+		writeJSON(w, http.StatusOK, map[string]string{"url": "https://oauth.vk.com/authorize?" + q.Encode()})
+	default:
+		writeError(w, http.StatusBadRequest, "привязка доступна только для VK и Telegram")
+	}
+}
+
+func (a *App) linkOAuthToUser(userID string, profile oauthProfile) (*User, error) {
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	user := a.store.Users[userID]
+	if user == nil {
+		return nil, fmt.Errorf("user not found")
+	}
+	if !userPlatformReady(user) {
+		return nil, fmt.Errorf("сначала подтвердите Gmail")
+	}
+	if err := a.setOAuthProviderLocked(user, profile); err != nil {
+		return nil, err
+	}
+	if err := a.store.saveLocked(); err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
+func (a *App) oauthUnlink(w http.ResponseWriter, r *http.Request, provider string) {
+	user, ok := a.requirePlatformReadyUser(w, r)
+	if !ok {
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	found := a.store.Users[user.ID]
+	if found == nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err := a.clearOAuthProviderLocked(found, provider); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.store.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.authPayload(found, a.store.merchantForUserLocked(found.ID)))
+}
+
+func (a *App) oauthTelegramLink(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requirePlatformReadyUser(w, r)
+	if !ok {
+		return
+	}
+	req, ok := a.parseTelegramAuthRequest(w, r)
+	if !ok {
+		return
+	}
+	profile := oauthProfile{
+		Provider:   "telegram",
+		ProviderID: req["id"],
+		FirstName:  req["first_name"],
+		LastName:   req["last_name"],
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	found := a.store.Users[user.ID]
+	if found == nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err := a.setOAuthProviderLocked(found, profile); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err := a.store.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.authPayload(found, a.store.merchantForUserLocked(found.ID)))
+}
+
+func (a *App) parseTelegramAuthRequest(w http.ResponseWriter, r *http.Request) (map[string]string, bool) {
+	var raw map[string]any
+	defer r.Body.Close()
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return nil, false
+	}
+	req := make(map[string]string, len(raw))
+	for key, value := range raw {
+		req[key] = fmt.Sprint(value)
+	}
+	botToken := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+	if botToken == "" {
+		writeError(w, http.StatusServiceUnavailable, "Telegram OAuth не настроен")
+		return nil, false
+	}
+	if !verifyTelegramAuth(req, botToken) {
+		writeError(w, http.StatusUnauthorized, "invalid telegram auth")
+		return nil, false
+	}
+	return req, true
+}
+
+func (a *App) createSellerMerchantLocked(user *User, storeName, email, phone string, now time.Time) *Merchant {
+	for _, merchant := range a.store.Merchants {
+		if merchant.UserID == user.ID {
+			return merchant
+		}
+	}
+	storeName = strings.TrimSpace(storeName)
+	if storeName == "" {
+		storeName = strings.TrimSpace(user.FirstName + " " + user.LastName)
+	}
+	if storeName == "" {
+		storeName = "Мой магазин"
+	}
+	merchant := &Merchant{
+		ID:          newID(),
+		UserID:      user.ID,
+		Code:        "M-" + now.Format("20060102150405"),
+		Name:        storeName,
+		Email:       email,
+		Phone:       strings.TrimSpace(phone),
+		Description: "Магазин продавца",
+		Active:      true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if user.IsTest {
+		merchant.IsTest = true
+	}
+	a.store.Merchants[merchant.ID] = merchant
+	return merchant
+}
+
+func (a *App) issueAuthCodeLocked(userID, email, purpose string) (string, error) {
+	a.store.purgeExpiredAuthCodesLocked()
+	code := randomDigits(6)
+	now := time.Now().UTC()
+	entry := &AuthCode{
+		ID:        newID(),
+		UserID:    userID,
+		Email:     strings.ToLower(strings.TrimSpace(email)),
+		Code:      code,
+		Purpose:   purpose,
+		ExpiresAt: now.Add(15 * time.Minute),
+		CreatedAt: now,
+	}
+	a.store.AuthCodes[entry.ID] = entry
+	subject := "Код подтверждения Installment Go"
+	body := fmt.Sprintf("Ваш код: %s\nКод действует 15 минут.", code)
+	if purpose == "password_reset" {
+		subject = "Сброс пароля Installment Go"
+		body = fmt.Sprintf("Код для сброса пароля: %s\nКод действует 15 минут.", code)
+	}
+	sendErr := a.sendEmail(email, subject, body)
+	if sendErr != nil {
+		log.Printf("send email failed: %v", sendErr)
+	}
+	return code, sendErr
+}
+
+func (a *App) verifyAuthCodeLocked(userID, email, code, purpose string) bool {
+	a.store.purgeExpiredAuthCodesLocked()
+	email = strings.ToLower(strings.TrimSpace(email))
+	code = strings.TrimSpace(code)
+	for id, entry := range a.store.AuthCodes {
+		if entry.UserID == userID && entry.Email == email && entry.Code == code && entry.Purpose == purpose {
+			delete(a.store.AuthCodes, id)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) purgeExpiredAuthCodesLocked() {
+	if s.AuthCodes == nil {
+		s.AuthCodes = map[string]*AuthCode{}
+	}
+	now := time.Now().UTC()
+	for id, entry := range s.AuthCodes {
+		if entry.ExpiresAt.Before(now) {
+			delete(s.AuthCodes, id)
+		}
+	}
+}
+
+func randomDigits(length int) string {
+	out := make([]byte, length)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, big.NewInt(10))
+		if err != nil {
+			out[i] = '0'
+			continue
+		}
+		out[i] = byte('0' + n.Int64())
+	}
+	return string(out)
+}
+
+func (a *App) sendEmail(to, subject, body string) error {
+	host := strings.TrimSpace(os.Getenv("SMTP_HOST"))
+	if host == "" {
+		log.Printf("DEV EMAIL to=%s subject=%s body=%s", to, subject, body)
+		return nil
+	}
+	port := strings.TrimSpace(os.Getenv("SMTP_PORT"))
+	if port == "" {
+		port = "587"
+	}
+	from := strings.TrimSpace(os.Getenv("SMTP_FROM"))
+	if from == "" {
+		from = "noreply@installment.local"
+	}
+	user := strings.TrimSpace(os.Getenv("SMTP_USER"))
+	pass := os.Getenv("SMTP_PASSWORD")
+	msg := []byte(fmt.Sprintf("To: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s", to, subject, body))
+	addr := host + ":" + port
+	var auth smtp.Auth
+	if user != "" {
+		auth = smtp.PlainAuth("", user, pass, host)
+	}
+	return smtp.SendMail(addr, auth, from, []string{to}, msg)
+}

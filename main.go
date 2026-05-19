@@ -1,0 +1,3437 @@
+package main
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"embed"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	_ "github.com/lib/pq"
+	"github.com/xuri/excelize/v2"
+)
+
+const defaultCurrency = "RUB"
+
+//go:embed web/*
+var webFiles embed.FS
+
+type Money int64
+
+func (m Money) MarshalJSON() ([]byte, error) {
+	return []byte(fmt.Sprintf("%.2f", float64(m)/100)), nil
+}
+
+func (m *Money) UnmarshalJSON(data []byte) error {
+	var amount float64
+	if err := json.Unmarshal(data, &amount); err != nil {
+		return err
+	}
+	*m = Money(math.Round(amount * 100))
+	return nil
+}
+
+func (m Money) IsPositive() bool {
+	return m > 0
+}
+
+type User struct {
+	ID                  string    `json:"id"`
+	Email               string    `json:"email"`
+	PasswordHash        string    `json:"password_hash,omitempty"`
+	Role                string    `json:"role"`
+	FirstName           string    `json:"first_name"`
+	LastName            string    `json:"last_name"`
+	Phone               string    `json:"phone,omitempty"`
+	Passport            string    `json:"passport,omitempty"`
+	PassportIssuedBy    string    `json:"passport_issued_by,omitempty"`
+	PassportIssueDate   string    `json:"passport_issue_date,omitempty"`
+	RegistrationAddress string    `json:"registration_address,omitempty"`
+	Address             string    `json:"address,omitempty"`
+	BirthDate           string    `json:"birth_date,omitempty"`
+	Notes               string    `json:"notes,omitempty"`
+	IsTest              bool      `json:"is_test,omitempty"`
+	EmailVerified       bool      `json:"email_verified,omitempty"`
+	PendingEmail        string    `json:"pending_email,omitempty"`
+	GoogleID            string    `json:"google_id,omitempty"`
+	TelegramID          string    `json:"telegram_id,omitempty"`
+	VKID                  string     `json:"vk_id,omitempty"`
+	SubscriptionPaidUntil *time.Time `json:"subscription_paid_until,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
+}
+
+type AuthCode struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"user_id"`
+	Email     string    `json:"email"`
+	Code      string    `json:"code"`
+	Purpose   string    `json:"purpose"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Merchant struct {
+	ID          string    `json:"id"`
+	UserID      string    `json:"user_id"`
+	Code        string    `json:"code"`
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	Email       string    `json:"email,omitempty"`
+	Phone       string    `json:"phone,omitempty"`
+	Active      bool      `json:"active"`
+	IsTest      bool      `json:"is_test,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type Product struct {
+	ID                   string        `json:"id"`
+	MerchantID           string        `json:"merchant_id"`
+	Name                 string        `json:"name"`
+	Description          string        `json:"description,omitempty"`
+	Price                Money         `json:"price"`
+	Currency             string        `json:"currency"`
+	MinInstallmentPeriod int           `json:"min_installment_period"`
+	MaxInstallmentPeriod int           `json:"max_installment_period"`
+	MinDownPayment       Money         `json:"min_down_payment"`
+	InstallmentTerms     []ProductTerm `json:"installment_terms,omitempty"`
+	InstallmentAvailable bool          `json:"installment_available"`
+	Active               bool          `json:"active"`
+	CreatedAt            time.Time     `json:"created_at"`
+	UpdatedAt            time.Time     `json:"updated_at"`
+}
+
+type ProductTerm struct {
+	Months        int     `json:"months"`
+	MarkupPercent float64 `json:"markup_percent"`
+}
+
+type ClientInput struct {
+	ID                  string `json:"id"`
+	Email               string `json:"email"`
+	FirstName           string `json:"first_name"`
+	LastName            string `json:"last_name"`
+	Phone               string `json:"phone"`
+	Passport            string `json:"passport"`
+	PassportIssuedBy    string `json:"passport_issued_by"`
+	PassportIssueDate   string `json:"passport_issue_date"`
+	RegistrationAddress string `json:"registration_address"`
+	Address             string `json:"address"`
+	BirthDate           string `json:"birth_date"`
+	Notes               string `json:"notes"`
+}
+
+type PassportDocument struct {
+	ID                      string      `json:"id"`
+	ClientID                string      `json:"client_id,omitempty"`
+	MainPageFileName        string      `json:"main_page_file_name,omitempty"`
+	RegistrationFileName    string      `json:"registration_file_name,omitempty"`
+	MainPageContentType     string      `json:"main_page_content_type,omitempty"`
+	RegistrationContentType string      `json:"registration_content_type,omitempty"`
+	MainPageBase64          string      `json:"main_page_base64,omitempty"`
+	RegistrationBase64      string      `json:"registration_base64,omitempty"`
+	OCRText                 string      `json:"ocr_text,omitempty"`
+	Extracted               ClientInput `json:"extracted"`
+	MissingFields           []string    `json:"missing_fields"`
+	CreatedAt               time.Time   `json:"created_at"`
+}
+
+type Investor struct {
+	ID         string    `json:"id"`
+	MerchantID string    `json:"merchant_id,omitempty"`
+	Name       string    `json:"name"`
+	Email      string    `json:"email,omitempty"`
+	Phone      string    `json:"phone,omitempty"`
+	Balance    Money     `json:"balance"`
+	IsTest     bool      `json:"is_test,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type ClientReview struct {
+	ID         string    `json:"id"`
+	ClientID   string    `json:"client_id"`
+	MerchantID string    `json:"merchant_id"`
+	SellerID   string    `json:"seller_id"`
+	ContractID string    `json:"contract_id"`
+	Rating     int       `json:"rating"`
+	Text       string    `json:"text"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type Contract struct {
+	ID             string    `json:"id"`
+	Number         string    `json:"number"`
+	ClientID       string    `json:"client_id"`
+	MerchantID     string    `json:"merchant_id"`
+	ProductID      string    `json:"product_id"`
+	InvestorID     string    `json:"investor_id,omitempty"`
+	TotalAmount    Money     `json:"total_amount"`
+	Currency       string    `json:"currency"`
+	TermMonths     int       `json:"term_months"`
+	MonthlyPayment Money     `json:"monthly_payment"`
+	DownPayment    Money     `json:"down_payment"`
+	InterestRate   float64   `json:"interest_rate"`
+	Commission     Money     `json:"commission"`
+	InvestorShare  float64   `json:"investor_share"`
+	InvestorFunded Money     `json:"investor_funded"`
+	Status         string    `json:"status"`
+	StartDate      string    `json:"start_date"`
+	EndDate        string    `json:"end_date"`
+	TotalPaid      Money     `json:"total_paid"`
+	Remaining      Money     `json:"remaining_amount"`
+	Notes          string    `json:"notes,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type ScheduleItem struct {
+	ID                string  `json:"id"`
+	ContractID        string  `json:"contract_id"`
+	InstallmentNumber int     `json:"installment_number"`
+	PrincipalAmount   Money   `json:"principal_amount"`
+	InterestAmount    Money   `json:"interest_amount"`
+	TotalAmount       Money   `json:"total_amount"`
+	Currency          string  `json:"currency"`
+	DueDate           string  `json:"due_date"`
+	PaidDate          *string `json:"paid_date,omitempty"`
+	Status            string  `json:"status"`
+	PaidAmount        Money   `json:"paid_amount"`
+	PenaltyAmount     Money   `json:"penalty_amount"`
+	DaysOverdue       int     `json:"days_overdue"`
+	IsEarlyPayment    bool    `json:"is_early_payment"`
+}
+
+type Payment struct {
+	ID                string     `json:"id"`
+	Number            string     `json:"number"`
+	ContractID        string     `json:"contract_id"`
+	ClientID          string     `json:"client_id"`
+	ScheduleID        string     `json:"schedule_id"`
+	Amount            Money      `json:"amount"`
+	Currency          string     `json:"currency"`
+	Type              string     `json:"type"`
+	Method            string     `json:"method"`
+	Status            string     `json:"status"`
+	DueDate           string     `json:"due_date"`
+	PaidDate          *time.Time `json:"paid_date,omitempty"`
+	InvestorIncome    Money      `json:"investor_income"`
+	InstallmentIncome Money      `json:"installment_income"`
+	PrincipalPaid     Money      `json:"principal_paid"`
+	PenaltyPaid       Money      `json:"penalty_paid"`
+	OverpaymentMode   string     `json:"overpayment_mode,omitempty"`
+	Notes             string     `json:"notes,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+type Store struct {
+	mu                sync.RWMutex
+	path              string
+	db                *sql.DB
+	useDB             bool
+	Users             map[string]*User             `json:"users"`
+	Merchants         map[string]*Merchant         `json:"merchants"`
+	Investors         map[string]*Investor         `json:"investors"`
+	Products          map[string]*Product          `json:"products"`
+	Contracts         map[string]*Contract         `json:"contracts"`
+	Schedules         map[string]*ScheduleItem     `json:"schedules"`
+	Payments          map[string]*Payment          `json:"payments"`
+	PassportDocuments map[string]*PassportDocument `json:"passport_documents"`
+	ClientReviews     map[string]*ClientReview     `json:"client_reviews"`
+	AuthCodes         map[string]*AuthCode         `json:"auth_codes"`
+	CheckoutPayments  map[string]*CheckoutPayment  `json:"checkout_payments"`
+}
+
+type App struct {
+	store       *Store
+	secret      []byte
+	oauthMu     sync.Mutex
+	oauthStates map[string]oauthState
+}
+
+func main() {
+	dataPath := getenv("INSTALLMENT_DATA", filepath.Join("data", "store.json"))
+	store, err := loadStore(dataPath)
+	if err != nil {
+		log.Fatalf("load store: %v", err)
+	}
+	store.mu.Lock()
+	report := store.reconcileLocked()
+	if err := store.saveLocked(); err != nil {
+		store.mu.Unlock()
+		log.Fatalf("save reconciled store: %v", err)
+	}
+	store.mu.Unlock()
+	log.Printf("data reconciled: %+v", report)
+
+	app := &App{
+		store:       store,
+		secret:      []byte(getenv("INSTALLMENT_SECRET", "dev-secret-change-me")),
+		oauthStates: map[string]oauthState{},
+	}
+
+	addr := getenv("ADDR", ":8080")
+	log.Printf("installment service listening on %s", addr)
+	if store.useDB {
+		log.Printf("data store: postgres")
+	} else {
+		log.Printf("data file: %s", dataPath)
+	}
+	if err := http.ListenAndServe(addr, http.HandlerFunc(app.route)); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func (a *App) route(w http.ResponseWriter, r *http.Request) {
+	parts := splitPath(r.URL.Path)
+
+	if r.Method == http.MethodGet && (r.URL.Path == "/" || isWebAsset(r.URL.Path)) {
+		a.serveWeb(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/health" {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		return
+	}
+	if len(parts) < 2 || parts[0] != "api" {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+
+	if parts[1] == "auth" {
+		a.handleAuth(w, r, parts)
+		return
+	}
+	if parts[1] == "yookassa" {
+		a.handleYooKassaPublic(w, r, parts)
+		return
+	}
+
+	user, err := a.requireUser(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if !userPlatformReady(user) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":   "email_verification_required",
+			"message": "Привяжите и подтвердите Gmail для работы на платформе",
+		})
+		return
+	}
+
+	switch parts[1] {
+	case "users":
+		a.handleUsers(w, r, parts, user)
+	case "clients":
+		a.handleClients(w, r, parts, user)
+	case "reviews":
+		a.handleReviews(w, r, parts, user)
+	case "merchants":
+		a.handleMerchants(w, r, parts, user)
+	case "investors":
+		a.handleInvestors(w, r, parts, user)
+	case "products":
+		a.handleProducts(w, r, parts, user)
+	case "contracts":
+		a.handleContracts(w, r, parts, user)
+	case "payments":
+		a.handlePayments(w, r, parts, user)
+	case "scoring":
+		a.handleScoring(w, r, parts, user)
+	case "stats":
+		a.handleStats(w, r, parts, user)
+	case "notifications":
+		a.handleNotifications(w, r, parts, user)
+	case "client":
+		a.handleClientPortal(w, r, parts, user)
+	case "passport":
+		a.handlePassport(w, r, parts, user)
+	case "export":
+		a.handleExport(w, r, parts, user)
+	case "import":
+		a.handleImport(w, r, parts, user)
+	case "admin":
+		a.handleAdmin(w, r, parts, user)
+	case "subscription":
+		a.handleSubscription(w, r, parts, user)
+	case "checkout":
+		a.handleCheckout(w, r, parts, user)
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+	}
+}
+
+func isWebAsset(path string) bool {
+	switch filepath.Ext(path) {
+	case ".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) serveWeb(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/")
+	if name == "" {
+		name = "index.html"
+	}
+	data, err := webFiles.ReadFile("web/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch filepath.Ext(name) {
+	case ".html":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	case ".css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case ".js":
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	case ".svg":
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	case ".png":
+		w.Header().Set("Content-Type", "image/png")
+	case ".jpg", ".jpeg":
+		w.Header().Set("Content-Type", "image/jpeg")
+	case ".webp":
+		w.Header().Set("Content-Type", "image/webp")
+	case ".ico":
+		w.Header().Set("Content-Type", "image/x-icon")
+	}
+	_, _ = w.Write(data)
+}
+
+func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if !isAdmin(user) {
+		writeError(w, http.StatusForbidden, "admin only")
+		return
+	}
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		users := make([]*User, 0, len(a.store.Users))
+		for _, u := range a.store.Users {
+			if !a.store.visibleForViewerLocked(user, a.store.isTestUserLocked(u)) {
+				continue
+			}
+			users = append(users, u)
+		}
+		sort.Slice(users, func(i, j int) bool { return users[i].CreatedAt.Before(users[j].CreatedAt) })
+		writeJSON(w, http.StatusOK, users)
+		return
+	}
+	if len(parts) == 3 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		found := a.store.Users[parts[2]]
+		if found == nil {
+			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, found)
+		return
+	}
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (a *App) handleClients(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		if !a.requirePaidSubscription(w, user, "Добавление клиентов доступно по тарифу 500 ₽/мес") {
+			return
+		}
+		var req ClientInput
+		if !decode(w, r, &req) {
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		client, err := a.store.findOrCreateClientLocked(req, user)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, client)
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "search" && r.Method == http.MethodGet {
+		if !a.requirePaidSubscription(w, user, "Поиск клиентов по общей базе доступен по тарифу 500 ₽/мес") {
+			return
+		}
+		query := strings.TrimSpace(r.URL.Query().Get("q"))
+		if len([]rune(query)) < 2 {
+			writeError(w, http.StatusBadRequest, "search query must be at least 2 characters")
+			return
+		}
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		writeJSON(w, http.StatusOK, a.store.searchClientsGloballyLocked(user, query, 20))
+		return
+	}
+
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		clients := a.store.clientsRelatedToSellerLocked(user)
+		writeJSON(w, http.StatusOK, clients)
+		return
+	}
+
+	if len(parts) == 3 && (r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		if !a.requirePaidSubscription(w, user, "Редактирование клиентов доступно по тарифу 500 ₽/мес") {
+			return
+		}
+		var req ClientInput
+		if !decode(w, r, &req) {
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		client := a.store.Users[parts[2]]
+		if client == nil || client.Role != "buyer" {
+			writeError(w, http.StatusNotFound, "client not found")
+			return
+		}
+		if !a.store.sellerHasClientLocked(user, client.ID) {
+			writeError(w, http.StatusForbidden, "client is not linked to your sales")
+			return
+		}
+		applyClientInput(client, req)
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, client)
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "reviews" && r.Method == http.MethodPost {
+		if !a.requirePaidSubscription(w, user, "Отзывы доступны по тарифу 500 ₽/мес") {
+			return
+		}
+		clientID := parts[2]
+		var req struct {
+			ContractID string `json:"contract_id"`
+			Rating     int    `json:"rating"`
+			Text       string `json:"text"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if req.ContractID == "" {
+			writeError(w, http.StatusBadRequest, "contract_id is required")
+			return
+		}
+		if req.Rating < 1 || req.Rating > 5 {
+			writeError(w, http.StatusBadRequest, "rating must be between 1 and 5")
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		client := a.store.Users[clientID]
+		if client == nil || client.Role != "buyer" {
+			writeError(w, http.StatusNotFound, "client not found")
+			return
+		}
+		contract := a.store.Contracts[req.ContractID]
+		if contract == nil || contract.ClientID != clientID {
+			writeError(w, http.StatusBadRequest, "contract not found for this client")
+			return
+		}
+		if contract.Status != "completed" {
+			writeError(w, http.StatusConflict, "review is allowed only after completed sale")
+			return
+		}
+		if !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			writeError(w, http.StatusForbidden, "contract belongs to another seller")
+			return
+		}
+		for _, review := range a.store.ClientReviews {
+			if review.ContractID == req.ContractID {
+				writeError(w, http.StatusConflict, "review for this contract already exists")
+				return
+			}
+		}
+		now := time.Now().UTC()
+		review := &ClientReview{
+			ID:         newID(),
+			ClientID:   clientID,
+			MerchantID: contract.MerchantID,
+			SellerID:   user.ID,
+			ContractID: req.ContractID,
+			Rating:     req.Rating,
+			Text:       strings.TrimSpace(req.Text),
+			CreatedAt:  now,
+		}
+		a.store.ClientReviews[review.ID] = review
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, review)
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "reviews" && r.Method == http.MethodGet {
+		clientID := parts[2]
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		if client := a.store.Users[clientID]; client == nil || client.Role != "buyer" {
+			writeError(w, http.StatusNotFound, "client not found")
+			return
+		}
+		reviews := a.store.reviewsForClientLocked(user, clientID)
+		writeJSON(w, http.StatusOK, reviews)
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (a *App) handleReviews(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 2 || r.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	clientID := r.URL.Query().Get("client_id")
+	a.store.mu.RLock()
+	defer a.store.mu.RUnlock()
+	reviews := make([]*ClientReview, 0)
+	for _, review := range a.store.ClientReviews {
+		if clientID != "" && review.ClientID != clientID {
+			continue
+		}
+		merchant := a.store.Merchants[review.MerchantID]
+		client := a.store.Users[review.ClientID]
+		if !a.store.visibleMerchantLocked(user, merchant) || !a.store.visibleClientLocked(user, client) {
+			continue
+		}
+		reviews = append(reviews, review)
+	}
+	sort.Slice(reviews, func(i, j int) bool { return reviews[i].CreatedAt.After(reviews[j].CreatedAt) })
+	writeJSON(w, http.StatusOK, reviews)
+}
+
+func (a *App) handleMerchants(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		if user.Role == "seller" {
+			writeError(w, http.StatusConflict, "merchant is created automatically on registration")
+			return
+		}
+		var req struct {
+			UserID      string `json:"user_id"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Email       string `json:"email"`
+			Phone       string `json:"phone"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if req.UserID == "" {
+			req.UserID = user.ID
+		}
+		if strings.TrimSpace(req.Name) == "" {
+			writeError(w, http.StatusBadRequest, "name is required")
+			return
+		}
+
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		if a.store.Users[req.UserID] == nil {
+			writeError(w, http.StatusBadRequest, "user_id does not exist")
+			return
+		}
+		for _, merchant := range a.store.Merchants {
+			if merchant.UserID == req.UserID {
+				writeError(w, http.StatusConflict, "merchant already exists for user")
+				return
+			}
+		}
+		now := time.Now().UTC()
+		merchant := &Merchant{
+			ID:          newID(),
+			UserID:      req.UserID,
+			Code:        "M-" + time.Now().UTC().Format("20060102150405"),
+			Name:        strings.TrimSpace(req.Name),
+			Description: strings.TrimSpace(req.Description),
+			Email:       strings.TrimSpace(req.Email),
+			Phone:       strings.TrimSpace(req.Phone),
+			Active:      true,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		a.store.Merchants[merchant.ID] = merchant
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, merchant)
+		return
+	}
+
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		merchants := make([]*Merchant, 0, len(a.store.Merchants))
+		for _, merchant := range a.store.Merchants {
+			if !a.store.userOwnsMerchantLocked(user, merchant.ID) {
+				continue
+			}
+			merchants = append(merchants, merchant)
+		}
+		writeJSON(w, http.StatusOK, merchants)
+		return
+	}
+
+	if len(parts) == 3 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		merchant := a.store.Merchants[parts[2]]
+		if merchant == nil || !a.store.userOwnsMerchantLocked(user, merchant.ID) {
+			writeError(w, http.StatusNotFound, "merchant not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, merchant)
+		return
+	}
+
+	if len(parts) == 3 && (r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		var req struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Email       string `json:"email"`
+			Phone       string `json:"phone"`
+			Active      *bool  `json:"active"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		merchant := a.store.Merchants[parts[2]]
+		if merchant == nil || !a.store.userOwnsMerchantLocked(user, merchant.ID) {
+			writeError(w, http.StatusNotFound, "merchant not found")
+			return
+		}
+		if strings.TrimSpace(req.Name) != "" {
+			merchant.Name = strings.TrimSpace(req.Name)
+		}
+		merchant.Description = strings.TrimSpace(req.Description)
+		merchant.Email = strings.TrimSpace(req.Email)
+		merchant.Phone = strings.TrimSpace(req.Phone)
+		if req.Active != nil {
+			merchant.Active = *req.Active
+		}
+		merchant.UpdatedAt = time.Now().UTC()
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, merchant)
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		if !a.requirePaidSubscription(w, user, "Инвесторы доступны по тарифу 500 ₽/мес") {
+			return
+		}
+		var req struct {
+			Name    string `json:"name"`
+			Email   string `json:"email"`
+			Phone   string `json:"phone"`
+			Balance Money  `json:"balance"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if strings.TrimSpace(req.Name) == "" || req.Balance < 0 {
+			writeError(w, http.StatusBadRequest, "name is required and balance cannot be negative")
+			return
+		}
+		now := time.Now().UTC()
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		merchant := a.store.merchantForUserLocked(user.ID)
+		if user.Role == "seller" && merchant == nil {
+			writeError(w, http.StatusBadRequest, "merchant profile is not configured")
+			return
+		}
+		investor := &Investor{
+			ID:         newID(),
+			MerchantID: "",
+			Name:       strings.TrimSpace(req.Name),
+			Email:      strings.TrimSpace(req.Email),
+			Phone:      strings.TrimSpace(req.Phone),
+			Balance:    req.Balance,
+			IsTest:     a.store.isTestUserLocked(user) || isTestEmail(req.Email) || isDemoName(req.Name),
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		}
+		if merchant != nil {
+			investor.MerchantID = merchant.ID
+		}
+		a.store.Investors[investor.ID] = investor
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, investor)
+		return
+	}
+
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		investors := make([]*Investor, 0, len(a.store.Investors))
+		for _, investor := range a.store.Investors {
+			if !a.store.investorAccessibleLocked(user, investor) {
+				continue
+			}
+			investors = append(investors, investor)
+		}
+		writeJSON(w, http.StatusOK, investors)
+		return
+	}
+
+	if len(parts) == 3 && (r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		if !a.requirePaidSubscription(w, user, "Инвесторы доступны по тарифу 500 ₽/мес") {
+			return
+		}
+		var req struct {
+			Name    string `json:"name"`
+			Email   string `json:"email"`
+			Phone   string `json:"phone"`
+			Balance *Money `json:"balance"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		investor := a.store.Investors[parts[2]]
+		if investor == nil || !a.store.investorAccessibleLocked(user, investor) {
+			writeError(w, http.StatusNotFound, "investor not found")
+			return
+		}
+		if strings.TrimSpace(req.Name) != "" {
+			investor.Name = strings.TrimSpace(req.Name)
+		}
+		investor.Email = strings.TrimSpace(req.Email)
+		investor.Phone = strings.TrimSpace(req.Phone)
+		if req.Balance != nil {
+			investor.Balance = *req.Balance
+		}
+		investor.UpdatedAt = time.Now().UTC()
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, investor)
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (a *App) handleProducts(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		if !a.requirePaidSubscription(w, user, "Каталог товаров доступен по тарифу 500 ₽/мес") {
+			return
+		}
+		var req struct {
+			MerchantID           string        `json:"merchant_id"`
+			Name                 string        `json:"name"`
+			Description          string        `json:"description"`
+			Price                Money         `json:"price"`
+			Currency             string        `json:"currency"`
+			MinInstallmentPeriod int           `json:"min_installment_period"`
+			MaxInstallmentPeriod int           `json:"max_installment_period"`
+			MinDownPayment       Money         `json:"min_down_payment"`
+			InstallmentTerms     []ProductTerm `json:"installment_terms"`
+			InstallmentAvailable *bool         `json:"installment_available"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if req.Currency == "" {
+			req.Currency = defaultCurrency
+		}
+		if req.MinInstallmentPeriod == 0 {
+			req.MinInstallmentPeriod = 3
+		}
+		if req.MaxInstallmentPeriod == 0 {
+			req.MaxInstallmentPeriod = 12
+		}
+		available := true
+		if req.InstallmentAvailable != nil {
+			available = *req.InstallmentAvailable
+		}
+		if req.MerchantID == "" || strings.TrimSpace(req.Name) == "" || !req.Price.IsPositive() {
+			writeError(w, http.StatusBadRequest, "merchant_id, name and positive price are required")
+			return
+		}
+		if req.MinInstallmentPeriod <= 0 || req.MaxInstallmentPeriod < req.MinInstallmentPeriod {
+			writeError(w, http.StatusBadRequest, "invalid installment period range")
+			return
+		}
+		if len(req.InstallmentTerms) == 0 {
+			for months := req.MinInstallmentPeriod; months <= req.MaxInstallmentPeriod; months++ {
+				req.InstallmentTerms = append(req.InstallmentTerms, ProductTerm{Months: months, MarkupPercent: 0})
+			}
+		}
+		if err := validateTerms(req.InstallmentTerms, req.MinInstallmentPeriod, req.MaxInstallmentPeriod); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		if a.store.Merchants[req.MerchantID] == nil {
+			writeError(w, http.StatusBadRequest, "merchant_id does not exist")
+			return
+		}
+		if !a.store.userOwnsMerchantLocked(user, req.MerchantID) {
+			writeError(w, http.StatusForbidden, "cannot create product for another seller")
+			return
+		}
+		now := time.Now().UTC()
+		product := &Product{
+			ID:                   newID(),
+			MerchantID:           req.MerchantID,
+			Name:                 strings.TrimSpace(req.Name),
+			Description:          strings.TrimSpace(req.Description),
+			Price:                req.Price,
+			Currency:             strings.ToUpper(req.Currency),
+			MinInstallmentPeriod: req.MinInstallmentPeriod,
+			MaxInstallmentPeriod: req.MaxInstallmentPeriod,
+			MinDownPayment:       req.MinDownPayment,
+			InstallmentTerms:     req.InstallmentTerms,
+			InstallmentAvailable: available,
+			Active:               true,
+			CreatedAt:            now,
+			UpdatedAt:            now,
+		}
+		a.store.Products[product.ID] = product
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, product)
+		return
+	}
+
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		merchantID := r.URL.Query().Get("merchant_id")
+		onlyInstallment := r.URL.Query().Get("installment_available") == "true"
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		products := make([]*Product, 0, len(a.store.Products))
+		for _, product := range a.store.Products {
+			if merchantID != "" && product.MerchantID != merchantID {
+				continue
+			}
+			if !a.store.userOwnsMerchantLocked(user, product.MerchantID) {
+				continue
+			}
+			if onlyInstallment && !product.InstallmentAvailable {
+				continue
+			}
+			products = append(products, product)
+		}
+		writeJSON(w, http.StatusOK, products)
+		return
+	}
+
+	if len(parts) == 3 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		product := a.store.Products[parts[2]]
+		if product == nil || !a.store.userOwnsMerchantLocked(user, product.MerchantID) {
+			writeError(w, http.StatusNotFound, "product not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, product)
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "calculate" && r.Method == http.MethodPost {
+		var req struct {
+			TermMonths   int     `json:"term_months"`
+			DownPayment  Money   `json:"down_payment"`
+			InterestRate float64 `json:"interest_rate"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.store.mu.RLock()
+		product := a.store.Products[parts[2]]
+		accessible := product != nil && a.store.userOwnsMerchantLocked(user, product.MerchantID)
+		a.store.mu.RUnlock()
+		if !accessible {
+			writeError(w, http.StatusNotFound, "product not found")
+			return
+		}
+		result, err := calculateTerms(product, req.TermMonths, req.DownPayment, req.InterestRate)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+
+	if len(parts) == 3 && (r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		if !a.requirePaidSubscription(w, user, "Каталог товаров доступен по тарифу 500 ₽/мес") {
+			return
+		}
+		var req struct {
+			MerchantID           string        `json:"merchant_id"`
+			Name                 string        `json:"name"`
+			Description          string        `json:"description"`
+			Price                Money         `json:"price"`
+			MinInstallmentPeriod int           `json:"min_installment_period"`
+			MaxInstallmentPeriod int           `json:"max_installment_period"`
+			MinDownPayment       Money         `json:"min_down_payment"`
+			InstallmentTerms     []ProductTerm `json:"installment_terms"`
+			Active               *bool         `json:"active"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		product := a.store.Products[parts[2]]
+		if product == nil || !a.store.userOwnsMerchantLocked(user, product.MerchantID) {
+			writeError(w, http.StatusNotFound, "product not found")
+			return
+		}
+		if req.MerchantID != "" {
+			if a.store.Merchants[req.MerchantID] == nil {
+				writeError(w, http.StatusBadRequest, "merchant_id does not exist")
+				return
+			}
+			if !a.store.userOwnsMerchantLocked(user, req.MerchantID) {
+				writeError(w, http.StatusForbidden, "cannot move product to another seller")
+				return
+			}
+			product.MerchantID = req.MerchantID
+		}
+		if strings.TrimSpace(req.Name) != "" {
+			product.Name = strings.TrimSpace(req.Name)
+		}
+		product.Description = strings.TrimSpace(req.Description)
+		if req.Price > 0 {
+			product.Price = req.Price
+		}
+		if req.MinInstallmentPeriod > 0 {
+			product.MinInstallmentPeriod = req.MinInstallmentPeriod
+		}
+		if req.MaxInstallmentPeriod > 0 {
+			product.MaxInstallmentPeriod = req.MaxInstallmentPeriod
+		}
+		if req.MinDownPayment >= 0 {
+			product.MinDownPayment = req.MinDownPayment
+		}
+		if len(req.InstallmentTerms) > 0 {
+			if err := validateTerms(req.InstallmentTerms, product.MinInstallmentPeriod, product.MaxInstallmentPeriod); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			product.InstallmentTerms = req.InstallmentTerms
+		}
+		if req.Active != nil {
+			product.Active = *req.Active
+		}
+		product.Currency = defaultCurrency
+		product.UpdatedAt = time.Now().UTC()
+		report := a.store.reconcileLocked()
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"product": product, "reconcile": report})
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		var req struct {
+			ClientID           string      `json:"client_id"`
+			Client             ClientInput `json:"client"`
+			ProductID          string      `json:"product_id"`
+			AdHocProductName   string      `json:"adhoc_product_name"`
+			AdHocProductPrice  Money       `json:"adhoc_product_price"`
+			AdHocMarkupPercent float64     `json:"adhoc_markup_percent"`
+			InvestorID         string      `json:"investor_id"`
+			InvestorShare      float64     `json:"investor_share"`
+			TermMonths         int         `json:"term_months"`
+			DownPayment        Money       `json:"down_payment"`
+			InterestRate       float64     `json:"interest_rate"`
+			StartDate          string      `json:"start_date"`
+			CreditLimit        Money       `json:"credit_limit"`
+			SkipScoring        bool        `json:"skip_scoring"`
+			Notes              string      `json:"notes"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if req.ClientID != "" {
+			req.Client.ID = req.ClientID
+		}
+		if !a.checkTrialContractCreate(w, user, req.ClientID, req.Client) {
+			return
+		}
+		if !hasActiveSubscription(user) {
+			if req.InvestorID != "" {
+				a.writeSubscriptionRequired(w, "Инвесторы в договоре доступны по тарифу 500 ₽/мес")
+				return
+			}
+			if req.ProductID != "" {
+				a.writeSubscriptionRequired(w, "На пробном тарифе используйте разовый товар с ручным вводом клиента")
+				return
+			}
+		}
+
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		sellerMerchant := a.store.merchantForUserLocked(user.ID)
+		if user.Role == "seller" && sellerMerchant == nil {
+			writeError(w, http.StatusBadRequest, "merchant profile is not configured")
+			return
+		}
+		client, err := a.store.findOrCreateClientLocked(req.Client, user)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if client == nil {
+			client = user
+		}
+
+		product := a.store.Products[req.ProductID]
+		if product == nil {
+			if strings.TrimSpace(req.AdHocProductName) == "" || !req.AdHocProductPrice.IsPositive() {
+				writeError(w, http.StatusBadRequest, "select product or provide adhoc_product_name and adhoc_product_price")
+				return
+			}
+			if req.TermMonths <= 0 {
+				writeError(w, http.StatusBadRequest, "term_months is required for adhoc product")
+				return
+			}
+			adhocMerchantID := ""
+			if sellerMerchant != nil {
+				adhocMerchantID = sellerMerchant.ID
+			}
+			product = &Product{
+				ID:                   newID(),
+				MerchantID:           adhocMerchantID,
+				Name:                 strings.TrimSpace(req.AdHocProductName),
+				Description:          "Разовый товар, созданный при оформлении рассрочки",
+				Price:                req.AdHocProductPrice,
+				Currency:             defaultCurrency,
+				MinInstallmentPeriod: req.TermMonths,
+				MaxInstallmentPeriod: req.TermMonths,
+				InstallmentTerms:     []ProductTerm{{Months: req.TermMonths, MarkupPercent: req.AdHocMarkupPercent}},
+				InstallmentAvailable: true,
+				Active:               true,
+				CreatedAt:            time.Now().UTC(),
+				UpdatedAt:            time.Now().UTC(),
+			}
+			a.store.Products[product.ID] = product
+			req.ProductID = product.ID
+		} else {
+			if !product.Active || !product.InstallmentAvailable {
+				writeError(w, http.StatusBadRequest, "product is not available for installment")
+				return
+			}
+			if user.Role == "seller" && !a.store.userOwnsMerchantLocked(user, product.MerchantID) {
+				writeError(w, http.StatusForbidden, "product belongs to another seller")
+				return
+			}
+			if markup, ok := markupForTerm(product, req.TermMonths); ok && req.InterestRate == 0 {
+				req.InterestRate = markup
+			}
+		}
+		var merchant *Merchant
+		if product.MerchantID != "" {
+			merchant = a.store.Merchants[product.MerchantID]
+			if merchant == nil || !merchant.Active {
+				writeError(w, http.StatusBadRequest, "merchant is not active")
+				return
+			}
+		}
+		var investor *Investor
+		if req.InvestorID != "" {
+			investor = a.store.Investors[req.InvestorID]
+			if investor == nil {
+				writeError(w, http.StatusBadRequest, "investor_id does not exist")
+				return
+			}
+			if !a.store.investorAccessibleLocked(user, investor) {
+				writeError(w, http.StatusForbidden, "investor belongs to another seller")
+				return
+			}
+			if req.InvestorShare <= 0 {
+				req.InvestorShare = 100
+			}
+			if req.InvestorShare > 100 {
+				writeError(w, http.StatusBadRequest, "investor_share cannot be above 100")
+				return
+			}
+		}
+
+		terms, err := calculateTerms(product, req.TermMonths, req.DownPayment, req.InterestRate)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if req.CreditLimit == 0 {
+			req.CreditLimit = Money(500000)
+		}
+		if !req.SkipScoring {
+			currentDebt := a.store.clientDebtLocked(client.ID)
+			if currentDebt+terms.TotalAmount > req.CreditLimit {
+				writeError(w, http.StatusUnprocessableEntity, "scoring rejected: credit limit exceeded")
+				return
+			}
+		}
+
+		start, err := parseDateOrToday(req.StartDate)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "start_date must be YYYY-MM-DD")
+			return
+		}
+		now := time.Now().UTC()
+		investorFunded := Money(0)
+		if investor != nil {
+			investorFunded = Money(math.Round(float64(terms.Principal) * req.InvestorShare / 100))
+			if investor.Balance < investorFunded {
+				writeError(w, http.StatusUnprocessableEntity, "investor balance is not enough")
+				return
+			}
+			investor.Balance -= investorFunded
+			investor.UpdatedAt = now
+		}
+		contract := &Contract{
+			ID:             newID(),
+			Number:         "C-" + now.Format("20060102") + "-" + strings.ToUpper(randomHex(3)),
+			ClientID:       client.ID,
+			MerchantID:     product.MerchantID,
+			ProductID:      product.ID,
+			InvestorID:     req.InvestorID,
+			TotalAmount:    terms.TotalAmount,
+			Currency:       product.Currency,
+			TermMonths:     req.TermMonths,
+			MonthlyPayment: terms.MonthlyPayment,
+			DownPayment:    req.DownPayment,
+			InterestRate:   req.InterestRate,
+			Commission:     terms.Commission,
+			InvestorShare:  req.InvestorShare,
+			InvestorFunded: investorFunded,
+			Status:         "active",
+			StartDate:      start.Format("2006-01-02"),
+			EndDate:        start.AddDate(0, req.TermMonths, 0).Format("2006-01-02"),
+			Remaining:      terms.TotalAmount,
+			Notes:          strings.TrimSpace(req.Notes),
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		a.store.Contracts[contract.ID] = contract
+		for _, item := range buildSchedule(contract, start) {
+			a.store.Schedules[item.ID] = item
+		}
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, contract)
+		return
+	}
+
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		status := r.URL.Query().Get("status")
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		contracts := make([]*Contract, 0, len(a.store.Contracts))
+		for _, contract := range a.store.Contracts {
+			if status != "" && contract.Status != status {
+				continue
+			}
+			if !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+				continue
+			}
+			contracts = append(contracts, contract)
+		}
+		writeJSON(w, http.StatusOK, contracts)
+		return
+	}
+
+	if len(parts) == 3 && r.Method == http.MethodGet {
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		contract := a.store.Contracts[parts[2]]
+		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			writeError(w, http.StatusNotFound, "contract not found")
+			return
+		}
+		a.store.refreshOverdueLocked(contract.ID)
+		_ = a.store.saveLocked()
+		writeJSON(w, http.StatusOK, contract)
+		return
+	}
+
+	if len(parts) == 4 && parts[2] == "client" && r.Method == http.MethodGet {
+		clientID := parts[3]
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		contracts := make([]*Contract, 0)
+		for _, contract := range a.store.Contracts {
+			if contract.ClientID == clientID && a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+				contracts = append(contracts, contract)
+			}
+		}
+		writeJSON(w, http.StatusOK, contracts)
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "schedule" && r.Method == http.MethodGet {
+		contractID := parts[2]
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		if a.store.Contracts[contractID] == nil || !a.store.userOwnsMerchantLocked(user, a.store.Contracts[contractID].MerchantID) {
+			writeError(w, http.StatusNotFound, "contract not found")
+			return
+		}
+		a.store.refreshOverdueLocked(contractID)
+		_ = a.store.saveLocked()
+		writeJSON(w, http.StatusOK, a.store.scheduleByContractLocked(contractID))
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "detail" && r.Method == http.MethodGet {
+		contractID := parts[2]
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		contract := a.store.Contracts[contractID]
+		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			writeError(w, http.StatusNotFound, "contract not found")
+			return
+		}
+		a.store.refreshOverdueLocked(contractID)
+		_ = a.store.saveLocked()
+		payments := make([]*Payment, 0)
+		for _, payment := range a.store.Payments {
+			if payment.ContractID == contractID {
+				payments = append(payments, payment)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"contract": contract,
+			"client":   a.store.Users[contract.ClientID],
+			"product":  a.store.Products[contract.ProductID],
+			"merchant": a.store.Merchants[contract.MerchantID],
+			"investor": a.store.Investors[contract.InvestorID],
+			"schedule": a.store.scheduleByContractLocked(contractID),
+			"payments": payments,
+		})
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "cancel" && r.Method == http.MethodPost {
+		if !a.requirePaidSubscription(w, user, "Управление договорами доступно по тарифу 500 ₽/мес") {
+			return
+		}
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		contract := a.store.Contracts[parts[2]]
+		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			writeError(w, http.StatusNotFound, "contract not found")
+			return
+		}
+		if contract.TotalPaid > 0 {
+			writeError(w, http.StatusConflict, "contract with payments cannot be cancelled")
+			return
+		}
+		contract.Status = "cancelled"
+		contract.UpdatedAt = time.Now().UTC()
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, contract)
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (a *App) handlePayments(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		if !a.requirePaidSubscription(w, user, "Запись платежей доступна по тарифу 500 ₽/мес") {
+			return
+		}
+		var req struct {
+			ContractID      string `json:"contract_id"`
+			ScheduleID      string `json:"schedule_id"`
+			Amount          Money  `json:"amount"`
+			Method          string `json:"method"`
+			OverpaymentMode string `json:"overpayment_mode"`
+			Notes           string `json:"notes"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if req.Method == "" {
+			req.Method = "manual"
+		}
+		if req.OverpaymentMode == "" {
+			req.OverpaymentMode = "next_month"
+		}
+		if req.ContractID == "" || req.ScheduleID == "" || !req.Amount.IsPositive() {
+			writeError(w, http.StatusBadRequest, "contract_id, schedule_id and positive amount are required")
+			return
+		}
+
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		contract := a.store.Contracts[req.ContractID]
+		item := a.store.Schedules[req.ScheduleID]
+		if contract == nil || item == nil || item.ContractID != contract.ID {
+			writeError(w, http.StatusBadRequest, "contract or schedule item not found")
+			return
+		}
+		if !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			writeError(w, http.StatusForbidden, "contract belongs to another seller")
+			return
+		}
+		if contract.Status == "cancelled" || contract.Status == "completed" {
+			writeError(w, http.StatusConflict, "contract is not payable")
+			return
+		}
+
+		now := time.Now().UTC()
+		summary, err := a.store.applyPaymentLocked(contract, item.ID, req.Amount, req.OverpaymentMode, now)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		contract.TotalPaid += summary.PrincipalPaid + summary.InstallmentIncome + summary.InvestorIncome
+		if contract.TotalPaid >= contract.TotalAmount || contract.Remaining <= 0 {
+			contract.TotalPaid = contract.TotalAmount
+			contract.Remaining = 0
+			contract.Status = "completed"
+		} else {
+			contract.Remaining = contract.TotalAmount - contract.TotalPaid
+			contract.Status = "active"
+		}
+		contract.UpdatedAt = now
+		payment := &Payment{
+			ID:                newID(),
+			Number:            "P-" + now.Format("20060102") + "-" + strings.ToUpper(randomHex(3)),
+			ContractID:        contract.ID,
+			ClientID:          contract.ClientID,
+			ScheduleID:        item.ID,
+			Amount:            req.Amount,
+			Currency:          contract.Currency,
+			Type:              "installment",
+			Method:            req.Method,
+			Status:            "completed",
+			DueDate:           item.DueDate,
+			PaidDate:          &now,
+			InvestorIncome:    summary.InvestorIncome,
+			InstallmentIncome: summary.InstallmentIncome,
+			PrincipalPaid:     summary.PrincipalPaid,
+			PenaltyPaid:       summary.PenaltyPaid,
+			OverpaymentMode:   req.OverpaymentMode,
+			Notes:             strings.TrimSpace(req.Notes),
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
+		a.store.Payments[payment.ID] = payment
+		if err := a.store.saveLocked(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, payment)
+		return
+	}
+
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		payments := make([]*Payment, 0, len(a.store.Payments))
+		for _, payment := range a.store.Payments {
+			contract := a.store.Contracts[payment.ContractID]
+			if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+				continue
+			}
+			payments = append(payments, payment)
+		}
+		writeJSON(w, http.StatusOK, payments)
+		return
+	}
+
+	if len(parts) == 3 && r.Method == http.MethodGet {
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		payment := a.store.Payments[parts[2]]
+		if payment == nil {
+			writeError(w, http.StatusNotFound, "payment not found")
+			return
+		}
+		contract := a.store.Contracts[payment.ContractID]
+		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			writeError(w, http.StatusNotFound, "payment not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, payment)
+		return
+	}
+
+	if len(parts) == 4 && parts[2] == "client" && r.Method == http.MethodGet {
+		clientID := parts[3]
+		a.store.mu.RLock()
+		defer a.store.mu.RUnlock()
+		payments := make([]*Payment, 0)
+		for _, payment := range a.store.Payments {
+			if payment.ClientID != clientID {
+				continue
+			}
+			contract := a.store.Contracts[payment.ContractID]
+			if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+				continue
+			}
+			payments = append(payments, payment)
+		}
+		writeJSON(w, http.StatusOK, payments)
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func (a *App) handleScoring(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 3 || parts[2] != "check" || r.Method != http.MethodPost {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	var req struct {
+		ClientID        string `json:"client_id"`
+		RequestedAmount Money  `json:"requested_amount"`
+		CreditLimit     Money  `json:"credit_limit"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.ClientID == "" {
+		req.ClientID = user.ID
+	}
+	if req.CreditLimit == 0 {
+		req.CreditLimit = Money(500000)
+	}
+	a.store.mu.RLock()
+	defer a.store.mu.RUnlock()
+	if a.store.Users[req.ClientID] == nil {
+		writeError(w, http.StatusBadRequest, "client_id does not exist")
+		return
+	}
+	debt := a.store.clientDebtLocked(req.ClientID)
+	approved := debt+req.RequestedAmount <= req.CreditLimit
+	rating := "A"
+	if debt > req.CreditLimit/2 {
+		rating = "B"
+	}
+	if !approved {
+		rating = "C"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client_id":        req.ClientID,
+		"approved":         approved,
+		"rating":           rating,
+		"credit_limit":     req.CreditLimit,
+		"current_debt":     debt,
+		"requested_amount": req.RequestedAmount,
+		"available_limit":  req.CreditLimit - debt,
+	})
+}
+
+func (a *App) handlePassport(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 3 || parts[2] != "extract" || r.Method != http.MethodPost {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !a.requirePaidSubscription(w, user, "OCR паспорта доступен по тарифу 500 ₽/мес") {
+		return
+	}
+	if err := r.ParseMultipartForm(20 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "multipart form is required")
+		return
+	}
+	mainFile, mainHeader, err := r.FormFile("main_page")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "main_page photo is required")
+		return
+	}
+	defer mainFile.Close()
+	regFile, regHeader, err := r.FormFile("registration_page")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "registration_page photo is required")
+		return
+	}
+	defer regFile.Close()
+	mainBytes, err := io.ReadAll(io.LimitReader(mainFile, 10<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "cannot read main_page")
+		return
+	}
+	regBytes, err := io.ReadAll(io.LimitReader(regFile, 10<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "cannot read registration_page")
+		return
+	}
+	mainText := runOCR(mainBytes, filepath.Ext(mainHeader.Filename))
+	regText := runOCR(regBytes, filepath.Ext(regHeader.Filename))
+	extracted := extractPassportFields(mainText + "\n" + regText)
+	extracted.Address = firstNonEmpty(extracted.RegistrationAddress, extracted.Address)
+	missing := missingClientFields(extracted)
+	doc := &PassportDocument{
+		ID:                      newID(),
+		MainPageFileName:        mainHeader.Filename,
+		RegistrationFileName:    regHeader.Filename,
+		MainPageContentType:     mainHeader.Header.Get("Content-Type"),
+		RegistrationContentType: regHeader.Header.Get("Content-Type"),
+		MainPageBase64:          base64.StdEncoding.EncodeToString(mainBytes),
+		RegistrationBase64:      base64.StdEncoding.EncodeToString(regBytes),
+		OCRText:                 strings.TrimSpace(mainText + "\n" + regText),
+		Extracted:               extracted,
+		MissingFields:           missing,
+		CreatedAt:               time.Now().UTC(),
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	a.store.PassportDocuments[doc.ID] = doc
+	if err := a.store.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (a *App) handleExport(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 3 || parts[2] != "excel" || r.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	a.store.mu.RLock()
+	defer a.store.mu.RUnlock()
+	file := excelize.NewFile()
+	file.SetSheetName("Sheet1", "Clients")
+	writeSheet(file, "Clients",
+		[]string{"id", "email", "first_name", "last_name", "phone", "passport", "passport_issued_by", "passport_issue_date", "registration_address", "address", "birth_date", "role"},
+		usersRows(a.store.Users),
+	)
+	writeSheet(file, "Merchants",
+		[]string{"id", "user_id", "code", "name", "email", "phone", "description", "active"},
+		merchantsRows(a.store.Merchants),
+	)
+	writeSheet(file, "Investors",
+		[]string{"id", "name", "email", "phone", "balance"},
+		investorsRows(a.store.Investors),
+	)
+	writeSheet(file, "Products",
+		[]string{"id", "merchant_id", "name", "description", "price", "currency", "min_installment_period", "max_installment_period", "min_down_payment", "installment_terms"},
+		productsRows(a.store.Products),
+	)
+	writeSheet(file, "Contracts",
+		[]string{"id", "number", "client_id", "merchant_id", "product_id", "investor_id", "total_amount", "currency", "term_months", "monthly_payment", "down_payment", "interest_rate", "commission", "status", "start_date", "end_date", "total_paid", "remaining_amount", "notes"},
+		contractsRows(a.store.Contracts),
+	)
+	writeSheet(file, "Schedules",
+		[]string{"id", "contract_id", "installment_number", "principal_amount", "interest_amount", "total_amount", "currency", "due_date", "paid_date", "status", "paid_amount", "penalty_amount", "days_overdue"},
+		schedulesRows(a.store.Schedules),
+	)
+	writeSheet(file, "Payments",
+		[]string{"id", "number", "contract_id", "client_id", "schedule_id", "amount", "currency", "method", "status", "due_date", "paid_date", "investor_income", "installment_income", "principal_paid", "penalty_paid", "notes"},
+		paymentsRows(a.store.Payments),
+	)
+	buf, err := file.WriteToBuffer()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="installment-export.xlsx"`)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (a *App) handleImport(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 3 || parts[2] != "excel" || r.Method != http.MethodPost {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !a.requirePaidSubscription(w, user, "Импорт Excel доступен по тарифу 500 ₽/мес") {
+		return
+	}
+	if err := r.ParseMultipartForm(30 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "multipart form is required")
+		return
+	}
+	src, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file is required")
+		return
+	}
+	defer src.Close()
+	data, err := io.ReadAll(io.LimitReader(src, 30<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "cannot read file")
+		return
+	}
+	file, err := excelize.OpenReader(bytes.NewReader(data))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid xlsx file: "+err.Error())
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	result := map[string]int{"clients": 0, "investors": 0, "merchants": 0, "products": 0, "contracts": 0}
+	result["clients"] = a.store.importClients(file)
+	result["investors"] = a.store.importInvestors(file)
+	result["merchants"] = a.store.importMerchants(file)
+	result["products"] = a.store.importProducts(file)
+	result["contracts"] = a.store.importContracts(file)
+	if err := a.store.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"imported": result})
+}
+
+func (a *App) handleAdmin(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 3 || parts[2] != "reconcile" || r.Method != http.MethodPost {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	report := a.store.reconcileLocked()
+	if err := a.store.saveLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (a *App) handleStats(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 3 || parts[2] != "overview" || r.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	for contractID := range a.store.Contracts {
+		a.store.refreshOverdueLocked(contractID)
+	}
+	_ = a.store.saveLocked()
+	var outstanding, paid, cash, investorIncome, installmentIncome, penaltyIncome, investorInvested, investorInTurnover Money
+	active := 0
+	overdue := 0
+	overduePayments := 0
+	contractsCount := 0
+	paymentsCount := 0
+	productsCount := 0
+	investorsCount := 0
+	merchantsCount := 0
+	for _, contract := range a.store.Contracts {
+		if !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			continue
+		}
+		contractsCount++
+		outstanding += contract.Remaining
+		paid += contract.TotalPaid
+		investorInvested += contract.InvestorFunded
+		if contract.Status == "active" || contract.Status == "overdue" {
+			investorInTurnover += Money(math.Round(float64(contract.Remaining) * contract.InvestorShare / 100))
+		}
+		if contract.Status == "active" {
+			active++
+		}
+		if contract.Status == "overdue" {
+			overdue++
+		}
+	}
+	for _, schedule := range a.store.Schedules {
+		contract := a.store.Contracts[schedule.ContractID]
+		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			continue
+		}
+		if schedule.Status == "overdue" {
+			overduePayments++
+		}
+	}
+	for _, payment := range a.store.Payments {
+		contract := a.store.Contracts[payment.ContractID]
+		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			continue
+		}
+		paymentsCount++
+		cash += payment.Amount
+		investorIncome += payment.InvestorIncome
+		installmentIncome += payment.InstallmentIncome
+		penaltyIncome += payment.PenaltyPaid
+	}
+	for _, product := range a.store.Products {
+		if a.store.userOwnsMerchantLocked(user, product.MerchantID) {
+			productsCount++
+		}
+	}
+	for _, investor := range a.store.Investors {
+		if a.store.investorAccessibleLocked(user, investor) {
+			investorsCount++
+		}
+	}
+	for _, merchant := range a.store.Merchants {
+		if a.store.userOwnsMerchantLocked(user, merchant.ID) {
+			merchantsCount++
+		}
+	}
+	clientsCount := len(a.store.clientsRelatedToSellerLocked(user))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"users":                clientsCount,
+		"merchants":            merchantsCount,
+		"investors":            investorsCount,
+		"products":             productsCount,
+		"contracts":            contractsCount,
+		"active_contracts":     active,
+		"overdue_contracts":    overdue,
+		"overdue_payments":     overduePayments,
+		"payments":             paymentsCount,
+		"total_outstanding":    outstanding,
+		"total_paid":           paid,
+		"cash_balance":         cash,
+		"total_income":         investorIncome + installmentIncome + penaltyIncome,
+		"investor_invested":    investorInvested,
+		"investor_in_turnover": investorInTurnover,
+		"income_breakdown": map[string]Money{
+			"investor_income":    investorIncome,
+			"installment_income": installmentIncome,
+			"penalty_income":     penaltyIncome,
+		},
+	})
+}
+
+func (a *App) handleNotifications(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) != 2 || r.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	days := 3
+	if raw := r.URL.Query().Get("days"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			writeError(w, http.StatusBadRequest, "days must be a positive number")
+			return
+		}
+		days = parsed
+	}
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	until := today.AddDate(0, 0, days)
+
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	for contractID := range a.store.Contracts {
+		a.store.refreshOverdueLocked(contractID)
+	}
+	notifications := make([]map[string]any, 0)
+	for _, item := range a.store.Schedules {
+		if item.Status == "paid" {
+			continue
+		}
+		due, err := time.Parse("2006-01-02", item.DueDate)
+		if err != nil {
+			continue
+		}
+		contract := a.store.Contracts[item.ContractID]
+		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+			continue
+		}
+		kind := ""
+		if due.Before(today) {
+			kind = "overdue"
+		} else if !due.After(until) {
+			kind = "upcoming"
+		}
+		if kind == "" {
+			continue
+		}
+		notifications = append(notifications, map[string]any{
+			"type":               kind,
+			"contract_id":        contract.ID,
+			"contract_number":    contract.Number,
+			"client_id":          contract.ClientID,
+			"schedule_id":        item.ID,
+			"installment_number": item.InstallmentNumber,
+			"due_date":           item.DueDate,
+			"amount_due":         item.TotalAmount + item.PenaltyAmount - item.PaidAmount,
+			"days_overdue":       item.DaysOverdue,
+			"message":            notificationMessage(kind, contract, item),
+		})
+	}
+	_ = a.store.saveLocked()
+	writeJSON(w, http.StatusOK, notifications)
+}
+
+func (a *App) handleClientPortal(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) >= 3 && parts[2] == "payments" {
+		a.handleClientPayments(w, r, parts[3:], user)
+		return
+	}
+	if len(parts) != 3 || parts[2] != "me" || r.Method != http.MethodGet {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	for contractID := range a.store.Contracts {
+		if a.store.Contracts[contractID].ClientID == user.ID {
+			a.store.refreshOverdueLocked(contractID)
+		}
+	}
+	contracts := make([]map[string]any, 0)
+	for _, contract := range a.store.Contracts {
+		if contract.ClientID != user.ID {
+			continue
+		}
+		product := a.store.Products[contract.ProductID]
+		merchant := a.store.Merchants[contract.MerchantID]
+		contracts = append(contracts, map[string]any{
+			"contract": contract,
+			"product":  product,
+			"merchant": merchant,
+			"schedule": a.store.scheduleByContractLocked(contract.ID),
+		})
+	}
+	_ = a.store.saveLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client":    user,
+		"contracts": contracts,
+	})
+}
+
+func notificationMessage(kind string, contract *Contract, item *ScheduleItem) string {
+	amount := fmt.Sprintf("%.2f", float64(item.TotalAmount+item.PenaltyAmount-item.PaidAmount)/100)
+	if kind == "overdue" {
+		return fmt.Sprintf("Просрочка по договору %s: платеж #%d на сумму %s, дней просрочки: %d", contract.Number, item.InstallmentNumber, amount, item.DaysOverdue)
+	}
+	return fmt.Sprintf("Скоро платеж по договору %s: платеж #%d до %s на сумму %s", contract.Number, item.InstallmentNumber, item.DueDate, amount)
+}
+
+type ReconcileReport struct {
+	UsersFixed       int `json:"users_fixed"`
+	ProductsFixed    int `json:"products_fixed"`
+	ContractsFixed   int `json:"contracts_fixed"`
+	SchedulesFixed   int `json:"schedules_fixed"`
+	PaymentsFixed    int `json:"payments_fixed"`
+	OrphansRemoved   int `json:"orphans_removed"`
+	SchedulesCreated int `json:"schedules_created"`
+}
+
+func (s *Store) reconcileLocked() ReconcileReport {
+	s.ensureMaps()
+	report := ReconcileReport{}
+	now := time.Now().UTC()
+	for _, user := range s.Users {
+		if isTestEmail(user.Email) {
+			user.IsTest = true
+			user.EmailVerified = true
+		} else if user.GoogleID != "" && isValidEmail(user.Email) && user.EmailVerified {
+			// keep google oauth users ready
+		} else if !user.EmailVerified && isValidEmail(user.Email) && user.PasswordHash != "" && !isTestEmail(user.Email) {
+			user.EmailVerified = true
+		}
+		if user.PasswordHash == "" {
+			user.PasswordHash = hashPassword("secret")
+			report.UsersFixed++
+		}
+		if user.Role == "" {
+			user.Role = "buyer"
+			report.UsersFixed++
+		}
+		if user.CreatedAt.IsZero() {
+			user.CreatedAt = now
+			report.UsersFixed++
+		}
+		if user.UpdatedAt.IsZero() {
+			user.UpdatedAt = user.CreatedAt
+		}
+	}
+	for _, merchant := range s.Merchants {
+		if merchant.IsTest || isTestEmail(merchant.Email) || isDemoName(merchant.Name) {
+			merchant.IsTest = true
+		}
+		if user := s.Users[merchant.UserID]; user != nil && user.IsTest {
+			merchant.IsTest = true
+		}
+	}
+	for _, investor := range s.Investors {
+		if investor.IsTest || isTestEmail(investor.Email) || isDemoName(investor.Name) {
+			investor.IsTest = true
+		}
+	}
+	for _, product := range s.Products {
+		fixed := false
+		if product.Currency != defaultCurrency {
+			product.Currency = defaultCurrency
+			fixed = true
+		}
+		if product.MinInstallmentPeriod <= 0 {
+			product.MinInstallmentPeriod = 1
+			fixed = true
+		}
+		if product.MaxInstallmentPeriod < product.MinInstallmentPeriod {
+			product.MaxInstallmentPeriod = product.MinInstallmentPeriod
+			fixed = true
+		}
+		if len(product.InstallmentTerms) == 0 {
+			for months := product.MinInstallmentPeriod; months <= product.MaxInstallmentPeriod; months++ {
+				product.InstallmentTerms = append(product.InstallmentTerms, ProductTerm{Months: months, MarkupPercent: productMarkupFallback(product)})
+			}
+			fixed = true
+		}
+		if product.CreatedAt.IsZero() {
+			product.CreatedAt = now
+			fixed = true
+		}
+		if product.UpdatedAt.IsZero() {
+			product.UpdatedAt = product.CreatedAt
+		}
+		if fixed {
+			report.ProductsFixed++
+		}
+	}
+	for id, payment := range s.Payments {
+		contract := s.Contracts[payment.ContractID]
+		schedule := s.Schedules[payment.ScheduleID]
+		if contract == nil || schedule == nil {
+			delete(s.Payments, id)
+			report.OrphansRemoved++
+			continue
+		}
+		fixed := false
+		if payment.Currency != defaultCurrency {
+			payment.Currency = defaultCurrency
+			fixed = true
+		}
+		if payment.ClientID != contract.ClientID {
+			payment.ClientID = contract.ClientID
+			fixed = true
+		}
+		if payment.DueDate == "" {
+			payment.DueDate = schedule.DueDate
+			fixed = true
+		}
+		if payment.Status == "" {
+			payment.Status = "completed"
+			fixed = true
+		}
+		if fixed {
+			report.PaymentsFixed++
+		}
+	}
+	for id, schedule := range s.Schedules {
+		if s.Contracts[schedule.ContractID] == nil {
+			delete(s.Schedules, id)
+			report.OrphansRemoved++
+		}
+	}
+	for _, contract := range s.Contracts {
+		report.ContractsFixed += s.reconcileContractLocked(contract, now, &report)
+	}
+	return report
+}
+
+func (s *Store) reconcileContractLocked(contract *Contract, now time.Time, report *ReconcileReport) int {
+	fixed := 0
+	product := s.Products[contract.ProductID]
+	if product == nil {
+		product = &Product{
+			ID:                   contract.ProductID,
+			Name:                 "Товар из договора " + contract.Number,
+			Price:                contract.TotalAmount + contract.DownPayment,
+			Currency:             defaultCurrency,
+			MinInstallmentPeriod: contract.TermMonths,
+			MaxInstallmentPeriod: contract.TermMonths,
+			InstallmentTerms:     []ProductTerm{{Months: contract.TermMonths, MarkupPercent: contract.InterestRate}},
+			InstallmentAvailable: true,
+			Active:               true,
+			CreatedAt:            now,
+			UpdatedAt:            now,
+		}
+		s.Products[product.ID] = product
+		report.ProductsFixed++
+		fixed++
+	}
+	if contract.ClientID == "" || s.Users[contract.ClientID] == nil {
+		client := &User{ID: newID(), Email: "client-" + randomHex(6) + "@local", Role: "buyer", FirstName: "Клиент", LastName: contract.Number, IsTest: true, CreatedAt: now, UpdatedAt: now}
+		s.Users[client.ID] = client
+		contract.ClientID = client.ID
+		report.UsersFixed++
+		fixed++
+	}
+	if contract.Currency != defaultCurrency {
+		contract.Currency = defaultCurrency
+		fixed++
+	}
+	if contract.MerchantID == "" {
+		contract.MerchantID = product.MerchantID
+		fixed++
+	}
+	if contract.TermMonths <= 0 {
+		contract.TermMonths = product.MinInstallmentPeriod
+		fixed++
+	}
+	terms, err := calculateTerms(product, contract.TermMonths, contract.DownPayment, contract.InterestRate)
+	if err == nil && terms.TotalAmount > 0 {
+		if contract.TotalAmount != terms.TotalAmount {
+			contract.TotalAmount = terms.TotalAmount
+			fixed++
+		}
+		if contract.MonthlyPayment != terms.MonthlyPayment {
+			contract.MonthlyPayment = terms.MonthlyPayment
+			fixed++
+		}
+		if contract.Commission != terms.Commission {
+			contract.Commission = terms.Commission
+			fixed++
+		}
+	}
+	start, err := parseDateOrToday(contract.StartDate)
+	if err != nil {
+		start = now
+		contract.StartDate = start.Format("2006-01-02")
+		fixed++
+	}
+	if contract.EndDate == "" {
+		contract.EndDate = start.AddDate(0, contract.TermMonths, 0).Format("2006-01-02")
+		fixed++
+	}
+	items := s.scheduleByContractLocked(contract.ID)
+	if len(items) != contract.TermMonths {
+		for _, item := range items {
+			delete(s.Schedules, item.ID)
+		}
+		for _, item := range buildSchedule(contract, start) {
+			s.Schedules[item.ID] = item
+			report.SchedulesCreated++
+		}
+		fixed++
+	}
+	for _, item := range s.scheduleByContractLocked(contract.ID) {
+		if item.Currency != defaultCurrency {
+			item.Currency = defaultCurrency
+			report.SchedulesFixed++
+		}
+		reconcileScheduleStatus(item, now)
+	}
+	totalPaid := Money(0)
+	for _, item := range s.scheduleByContractLocked(contract.ID) {
+		totalPaid += minMoney(item.PaidAmount, item.TotalAmount)
+	}
+	if totalPaid > contract.TotalAmount {
+		totalPaid = contract.TotalAmount
+	}
+	if contract.TotalPaid != totalPaid {
+		contract.TotalPaid = totalPaid
+		fixed++
+	}
+	remaining := contract.TotalAmount - contract.TotalPaid
+	if remaining < 0 {
+		remaining = 0
+	}
+	if contract.Remaining != remaining {
+		contract.Remaining = remaining
+		fixed++
+	}
+	if contract.Status != "cancelled" {
+		status := "active"
+		if remaining == 0 {
+			status = "completed"
+		} else if hasOverdueSchedule(s.scheduleByContractLocked(contract.ID)) {
+			status = "overdue"
+		}
+		if contract.Status != status {
+			contract.Status = status
+			fixed++
+		}
+	}
+	if contract.CreatedAt.IsZero() {
+		contract.CreatedAt = now
+		fixed++
+	}
+	if fixed > 0 {
+		contract.UpdatedAt = now
+	}
+	return fixed
+}
+
+func reconcileScheduleStatus(item *ScheduleItem, now time.Time) {
+	if item.PaidAmount >= item.TotalAmount+item.PenaltyAmount {
+		item.Status = "paid"
+		return
+	}
+	if item.PaidAmount > 0 {
+		item.Status = "partial"
+		return
+	}
+	due, err := time.Parse("2006-01-02", item.DueDate)
+	if err == nil && due.Before(now) {
+		item.DaysOverdue = int(now.Sub(due).Hours() / 24)
+		item.PenaltyAmount = Money(math.Round(float64(item.TotalAmount) * 0.001 * float64(item.DaysOverdue)))
+		item.Status = "overdue"
+		return
+	}
+	item.Status = "pending"
+}
+
+func hasOverdueSchedule(items []*ScheduleItem) bool {
+	for _, item := range items {
+		if item.Status == "overdue" {
+			return true
+		}
+	}
+	return false
+}
+
+func productMarkupFallback(product *Product) float64 {
+	if product.Price <= 0 {
+		return 0
+	}
+	return 0
+}
+
+func writeSheet(file *excelize.File, sheet string, headers []string, rows [][]any) {
+	if index, _ := file.GetSheetIndex(sheet); index == -1 {
+		_, _ = file.NewSheet(sheet)
+	}
+	for i, header := range headers {
+		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
+		_ = file.SetCellValue(sheet, cell, header)
+	}
+	for r, row := range rows {
+		for c, value := range row {
+			cell, _ := excelize.CoordinatesToCellName(c+1, r+2)
+			_ = file.SetCellValue(sheet, cell, value)
+		}
+	}
+}
+
+func usersRows(items map[string]*User) [][]any {
+	rows := [][]any{}
+	for _, u := range items {
+		rows = append(rows, []any{u.ID, u.Email, u.FirstName, u.LastName, u.Phone, u.Passport, u.PassportIssuedBy, u.PassportIssueDate, u.RegistrationAddress, u.Address, u.BirthDate, u.Role})
+	}
+	return rows
+}
+
+func merchantsRows(items map[string]*Merchant) [][]any {
+	rows := [][]any{}
+	for _, m := range items {
+		rows = append(rows, []any{m.ID, m.UserID, m.Code, m.Name, m.Email, m.Phone, m.Description, m.Active})
+	}
+	return rows
+}
+
+func investorsRows(items map[string]*Investor) [][]any {
+	rows := [][]any{}
+	for _, i := range items {
+		rows = append(rows, []any{i.ID, i.Name, i.Email, i.Phone, i.Balance})
+	}
+	return rows
+}
+
+func productsRows(items map[string]*Product) [][]any {
+	rows := [][]any{}
+	for _, p := range items {
+		terms := []string{}
+		for _, term := range p.InstallmentTerms {
+			terms = append(terms, fmt.Sprintf("%d:%g", term.Months, term.MarkupPercent))
+		}
+		rows = append(rows, []any{p.ID, p.MerchantID, p.Name, p.Description, p.Price, p.Currency, p.MinInstallmentPeriod, p.MaxInstallmentPeriod, p.MinDownPayment, strings.Join(terms, "\n")})
+	}
+	return rows
+}
+
+func contractsRows(items map[string]*Contract) [][]any {
+	rows := [][]any{}
+	for _, c := range items {
+		rows = append(rows, []any{c.ID, c.Number, c.ClientID, c.MerchantID, c.ProductID, c.InvestorID, c.TotalAmount, c.Currency, c.TermMonths, c.MonthlyPayment, c.DownPayment, c.InterestRate, c.Commission, c.Status, c.StartDate, c.EndDate, c.TotalPaid, c.Remaining, c.Notes})
+	}
+	return rows
+}
+
+func schedulesRows(items map[string]*ScheduleItem) [][]any {
+	rows := [][]any{}
+	for _, s := range items {
+		paidDate := ""
+		if s.PaidDate != nil {
+			paidDate = *s.PaidDate
+		}
+		rows = append(rows, []any{s.ID, s.ContractID, s.InstallmentNumber, s.PrincipalAmount, s.InterestAmount, s.TotalAmount, s.Currency, s.DueDate, paidDate, s.Status, s.PaidAmount, s.PenaltyAmount, s.DaysOverdue})
+	}
+	return rows
+}
+
+func paymentsRows(items map[string]*Payment) [][]any {
+	rows := [][]any{}
+	for _, p := range items {
+		paidDate := ""
+		if p.PaidDate != nil {
+			paidDate = p.PaidDate.Format(time.RFC3339)
+		}
+		rows = append(rows, []any{p.ID, p.Number, p.ContractID, p.ClientID, p.ScheduleID, p.Amount, p.Currency, p.Method, p.Status, p.DueDate, paidDate, p.InvestorIncome, p.InstallmentIncome, p.PrincipalPaid, p.PenaltyPaid, p.Notes})
+	}
+	return rows
+}
+
+func calculateTerms(product *Product, termMonths int, downPayment Money, interestRate float64) (struct {
+	Principal      Money `json:"principal"`
+	Commission     Money `json:"commission"`
+	TotalAmount    Money `json:"total_amount"`
+	MonthlyPayment Money `json:"monthly_payment"`
+}, error) {
+	var result struct {
+		Principal      Money `json:"principal"`
+		Commission     Money `json:"commission"`
+		TotalAmount    Money `json:"total_amount"`
+		MonthlyPayment Money `json:"monthly_payment"`
+	}
+	if termMonths < product.MinInstallmentPeriod || termMonths > product.MaxInstallmentPeriod {
+		return result, fmt.Errorf("term_months must be between %d and %d", product.MinInstallmentPeriod, product.MaxInstallmentPeriod)
+	}
+	if _, ok := markupForTerm(product, termMonths); !ok && len(product.InstallmentTerms) > 0 {
+		return result, errors.New("term_months is not available for this product")
+	}
+	if downPayment < product.MinDownPayment {
+		return result, errors.New("down_payment is below product minimum")
+	}
+	if downPayment >= product.Price {
+		return result, errors.New("down_payment must be less than product price")
+	}
+	if interestRate < 0 {
+		return result, errors.New("interest_rate cannot be negative")
+	}
+	principal := product.Price - downPayment
+	commission := Money(math.Round(float64(principal) * interestRate / 100))
+	total := principal + commission
+	result.Principal = principal
+	result.Commission = commission
+	result.TotalAmount = total
+	result.MonthlyPayment = divideMoney(total, termMonths, 1)
+	return result, nil
+}
+
+func validateTerms(terms []ProductTerm, minMonths int, maxMonths int) error {
+	seen := map[int]bool{}
+	for _, term := range terms {
+		if term.Months < minMonths || term.Months > maxMonths {
+			return fmt.Errorf("term %d must be between %d and %d months", term.Months, minMonths, maxMonths)
+		}
+		if term.MarkupPercent < 0 {
+			return errors.New("markup_percent cannot be negative")
+		}
+		if seen[term.Months] {
+			return fmt.Errorf("duplicate term %d months", term.Months)
+		}
+		seen[term.Months] = true
+	}
+	return nil
+}
+
+func markupForTerm(product *Product, months int) (float64, bool) {
+	for _, term := range product.InstallmentTerms {
+		if term.Months == months {
+			return term.MarkupPercent, true
+		}
+	}
+	return 0, false
+}
+
+func runOCR(data []byte, ext string) string {
+	if ext == "" {
+		ext = ".jpg"
+	}
+	tmp, err := os.CreateTemp("", "passport-*"+ext)
+	if err != nil {
+		return ""
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return ""
+	}
+	_ = tmp.Close()
+	out, err := exec.Command("tesseract", tmp.Name(), "stdout", "-l", "rus+eng", "--psm", "6").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+func extractPassportFields(text string) ClientInput {
+	normalized := strings.ToUpper(strings.ReplaceAll(text, "\r", "\n"))
+	input := ClientInput{}
+	if match := regexp.MustCompile(`\b(\d{2}\s?\d{2}\s?\d{6})\b`).FindStringSubmatch(normalized); len(match) > 1 {
+		input.Passport = strings.Join(strings.Fields(match[1]), " ")
+	}
+	if match := regexp.MustCompile(`(?m)ФАМИЛИЯ\s+([А-ЯЁ-]+)`).FindStringSubmatch(normalized); len(match) > 1 {
+		input.LastName = titleRu(match[1])
+	}
+	if match := regexp.MustCompile(`(?m)\bИМЯ\s+([А-ЯЁ-]+)`).FindStringSubmatch(normalized); len(match) > 1 {
+		input.FirstName = titleRu(match[1])
+	}
+	if match := regexp.MustCompile(`(?m)ДАТА\s+ВЫДАЧИ\s+(\d{2}[.\-/]\d{2}[.\-/]\d{4})`).FindStringSubmatch(normalized); len(match) > 1 {
+		input.PassportIssueDate = strings.ReplaceAll(match[1], "/", ".")
+	}
+	if match := regexp.MustCompile(`(?m)ДАТА\s+РОЖДЕНИЯ\s+(\d{2}[.\-/]\d{2}[.\-/]\d{4})`).FindStringSubmatch(normalized); len(match) > 1 {
+		input.BirthDate = strings.ReplaceAll(match[1], "/", ".")
+	}
+	if match := regexp.MustCompile(`(?m)ВЫДАН\s+(.+)`).FindStringSubmatch(normalized); len(match) > 1 {
+		input.PassportIssuedBy = strings.TrimSpace(match[1])
+	}
+	if match := regexp.MustCompile(`(?m)(?:ЗАРЕГИСТРИРОВАН|АДРЕС|МЕСТО ЖИТЕЛЬСТВА)[:\s]+(.+)`).FindStringSubmatch(normalized); len(match) > 1 {
+		input.RegistrationAddress = strings.TrimSpace(match[1])
+	}
+	return input
+}
+
+func titleRu(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	runes := []rune(value)
+	runes[0] = []rune(strings.ToUpper(string(runes[0])))[0]
+	return string(runes)
+}
+
+func missingClientFields(input ClientInput) []string {
+	checks := map[string]string{
+		"first_name": input.FirstName,
+		"last_name":  input.LastName,
+		"phone":      input.Phone,
+		"passport":   input.Passport,
+		"address":    firstNonEmpty(input.Address, input.RegistrationAddress),
+	}
+	missing := make([]string, 0)
+	for field, value := range checks {
+		if strings.TrimSpace(value) == "" {
+			missing = append(missing, field)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func (s *Store) importClients(file *excelize.File) int {
+	rows := sheetRows(file, "Clients")
+	count := 0
+	for _, row := range rows {
+		client, err := s.findOrCreateClientLocked(ClientInput{
+			Email:               row["email"],
+			FirstName:           row["first_name"],
+			LastName:            row["last_name"],
+			Phone:               row["phone"],
+			Passport:            row["passport"],
+			PassportIssuedBy:    row["passport_issued_by"],
+			PassportIssueDate:   row["passport_issue_date"],
+			RegistrationAddress: row["registration_address"],
+			Address:             row["address"],
+			BirthDate:           row["birth_date"],
+		}, nil)
+		if err == nil && client != nil {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Store) importInvestors(file *excelize.File) int {
+	rows := sheetRows(file, "Investors")
+	count := 0
+	for _, row := range rows {
+		name := strings.TrimSpace(row["name"])
+		if name == "" {
+			continue
+		}
+		now := time.Now().UTC()
+		id := firstNonEmpty(row["id"], newID())
+		s.Investors[id] = &Investor{ID: id, Name: name, Email: row["email"], Phone: row["phone"], Balance: parseMoney(row["balance"]), IsTest: isTestEmail(row["email"]) || isDemoName(name), CreatedAt: now, UpdatedAt: now}
+		count++
+	}
+	return count
+}
+
+func (s *Store) importMerchants(file *excelize.File) int {
+	rows := sheetRows(file, "Merchants")
+	count := 0
+	for _, row := range rows {
+		name := strings.TrimSpace(row["name"])
+		if name == "" {
+			continue
+		}
+		now := time.Now().UTC()
+		id := firstNonEmpty(row["id"], newID())
+		s.Merchants[id] = &Merchant{ID: id, UserID: row["user_id"], Code: firstNonEmpty(row["code"], "M-"+randomHex(4)), Name: name, Email: row["email"], Phone: row["phone"], Description: row["description"], Active: true, IsTest: isTestEmail(row["email"]) || isDemoName(name), CreatedAt: now, UpdatedAt: now}
+		count++
+	}
+	return count
+}
+
+func (s *Store) importProducts(file *excelize.File) int {
+	rows := sheetRows(file, "Products")
+	count := 0
+	for _, row := range rows {
+		name := strings.TrimSpace(row["name"])
+		if name == "" {
+			continue
+		}
+		minMonths := parseInt(row["min_installment_period"])
+		maxMonths := parseInt(row["max_installment_period"])
+		if minMonths == 0 {
+			minMonths = 3
+		}
+		if maxMonths == 0 {
+			maxMonths = minMonths
+		}
+		now := time.Now().UTC()
+		id := firstNonEmpty(row["id"], newID())
+		s.Products[id] = &Product{ID: id, MerchantID: row["merchant_id"], Name: name, Description: row["description"], Price: parseMoney(row["price"]), Currency: firstNonEmpty(row["currency"], defaultCurrency), MinInstallmentPeriod: minMonths, MaxInstallmentPeriod: maxMonths, MinDownPayment: parseMoney(row["min_down_payment"]), InstallmentTerms: parseProductTerms(row["installment_terms"]), InstallmentAvailable: true, Active: true, CreatedAt: now, UpdatedAt: now}
+		count++
+	}
+	return count
+}
+
+func (s *Store) importContracts(file *excelize.File) int {
+	rows := sheetRows(file, "Contracts")
+	count := 0
+	for _, row := range rows {
+		product := s.Products[row["product_id"]]
+		client := s.Users[row["client_id"]]
+		if product == nil || client == nil {
+			continue
+		}
+		termMonths := parseInt(row["term_months"])
+		if termMonths == 0 {
+			termMonths = product.MinInstallmentPeriod
+		}
+		downPayment := parseMoney(row["down_payment"])
+		rate := parseFloat(row["interest_rate"])
+		terms, err := calculateTerms(product, termMonths, downPayment, rate)
+		if err != nil {
+			continue
+		}
+		start, _ := parseDateOrToday(row["start_date"])
+		now := time.Now().UTC()
+		contract := &Contract{ID: firstNonEmpty(row["id"], newID()), Number: firstNonEmpty(row["number"], "C-"+now.Format("20060102")+"-"+strings.ToUpper(randomHex(3))), ClientID: client.ID, MerchantID: product.MerchantID, ProductID: product.ID, InvestorID: row["investor_id"], TotalAmount: terms.TotalAmount, Currency: product.Currency, TermMonths: termMonths, MonthlyPayment: terms.MonthlyPayment, DownPayment: downPayment, InterestRate: rate, Commission: terms.Commission, Status: firstNonEmpty(row["status"], "active"), StartDate: start.Format("2006-01-02"), EndDate: start.AddDate(0, termMonths, 0).Format("2006-01-02"), Remaining: terms.TotalAmount, Notes: row["notes"], CreatedAt: now, UpdatedAt: now}
+		s.Contracts[contract.ID] = contract
+		for _, item := range buildSchedule(contract, start) {
+			s.Schedules[item.ID] = item
+		}
+		count++
+	}
+	return count
+}
+
+func sheetRows(file *excelize.File, sheet string) []map[string]string {
+	raw, err := file.GetRows(sheet)
+	if err != nil || len(raw) < 2 {
+		return nil
+	}
+	headers := raw[0]
+	rows := make([]map[string]string, 0, len(raw)-1)
+	for _, values := range raw[1:] {
+		row := map[string]string{}
+		for i, header := range headers {
+			if i < len(values) {
+				row[strings.ToLower(strings.TrimSpace(header))] = strings.TrimSpace(values[i])
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func parseProductTerms(value string) []ProductTerm {
+	terms := []ProductTerm{}
+	for _, part := range regexp.MustCompile(`[\n,;]+`).Split(value, -1) {
+		pair := strings.Split(strings.TrimSpace(part), ":")
+		if len(pair) != 2 {
+			continue
+		}
+		terms = append(terms, ProductTerm{Months: parseInt(pair[0]), MarkupPercent: parseFloat(pair[1])})
+	}
+	return terms
+}
+
+func parseMoney(value string) Money {
+	value = strings.ReplaceAll(strings.TrimSpace(value), ",", ".")
+	parsed, _ := strconv.ParseFloat(value, 64)
+	return Money(math.Round(parsed * 100))
+}
+
+func parseInt(value string) int {
+	parsed, _ := strconv.Atoi(strings.TrimSpace(value))
+	return parsed
+}
+
+func parseFloat(value string) float64 {
+	value = strings.ReplaceAll(strings.TrimSpace(value), ",", ".")
+	parsed, _ := strconv.ParseFloat(value, 64)
+	return parsed
+}
+
+func (s *Store) findOrCreateClientLocked(input ClientInput, viewer *User) (*User, error) {
+	if input.ID != "" {
+		client := s.Users[input.ID]
+		if client == nil || !s.visibleClientLocked(viewer, client) {
+			return nil, errors.New("client_id does not exist")
+		}
+		return client, nil
+	}
+	email := strings.ToLower(strings.TrimSpace(input.Email))
+	passport := strings.TrimSpace(input.Passport)
+	phone := strings.TrimSpace(input.Phone)
+	if email == "" && passport == "" && phone == "" && input.FirstName == "" && input.LastName == "" {
+		return nil, nil
+	}
+	for _, client := range s.Users {
+		if client.Role != "buyer" || !s.visibleClientLocked(viewer, client) {
+			continue
+		}
+		if email != "" && client.Email == email {
+			return client, nil
+		}
+		if passport != "" && client.Passport == passport {
+			return client, nil
+		}
+		if phone != "" && client.Phone == phone {
+			return client, nil
+		}
+	}
+	if strings.TrimSpace(input.FirstName) == "" || strings.TrimSpace(input.LastName) == "" {
+		return nil, errors.New("first_name and last_name are required for new client")
+	}
+	if email == "" {
+		email = fmt.Sprintf("client-%s@local", randomHex(6))
+	}
+	now := time.Now().UTC()
+	isTest := isTestEmail(email) || (viewer != nil && s.isTestUserLocked(viewer))
+	client := &User{
+		ID:                  newID(),
+		Email:               email,
+		PasswordHash:        hashPassword(randomHex(8)),
+		Role:                "buyer",
+		FirstName:           strings.TrimSpace(input.FirstName),
+		LastName:            strings.TrimSpace(input.LastName),
+		Phone:               phone,
+		Passport:            passport,
+		PassportIssuedBy:    strings.TrimSpace(input.PassportIssuedBy),
+		PassportIssueDate:   strings.TrimSpace(input.PassportIssueDate),
+		RegistrationAddress: strings.TrimSpace(input.RegistrationAddress),
+		Address:             strings.TrimSpace(input.Address),
+		BirthDate:           strings.TrimSpace(input.BirthDate),
+		Notes:               strings.TrimSpace(input.Notes),
+		IsTest:              isTest,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+	s.Users[client.ID] = client
+	return client, nil
+}
+
+func applyClientInput(client *User, input ClientInput) {
+	if strings.TrimSpace(input.Email) != "" {
+		client.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	}
+	if strings.TrimSpace(input.FirstName) != "" {
+		client.FirstName = strings.TrimSpace(input.FirstName)
+	}
+	if strings.TrimSpace(input.LastName) != "" {
+		client.LastName = strings.TrimSpace(input.LastName)
+	}
+	client.Phone = strings.TrimSpace(input.Phone)
+	client.Passport = strings.TrimSpace(input.Passport)
+	client.PassportIssuedBy = strings.TrimSpace(input.PassportIssuedBy)
+	client.PassportIssueDate = strings.TrimSpace(input.PassportIssueDate)
+	client.RegistrationAddress = strings.TrimSpace(input.RegistrationAddress)
+	client.Address = strings.TrimSpace(input.Address)
+	client.BirthDate = strings.TrimSpace(input.BirthDate)
+	client.Notes = strings.TrimSpace(input.Notes)
+	client.UpdatedAt = time.Now().UTC()
+}
+
+func buildSchedule(contract *Contract, start time.Time) []*ScheduleItem {
+	items := make([]*ScheduleItem, 0, contract.TermMonths)
+	principal := contract.TotalAmount - contract.Commission
+	for i := 1; i <= contract.TermMonths; i++ {
+		principalPart := divideMoney(principal, contract.TermMonths, i)
+		interestPart := divideMoney(contract.Commission, contract.TermMonths, i)
+		total := principalPart + interestPart
+		items = append(items, &ScheduleItem{
+			ID:                newID(),
+			ContractID:        contract.ID,
+			InstallmentNumber: i,
+			PrincipalAmount:   principalPart,
+			InterestAmount:    interestPart,
+			TotalAmount:       total,
+			Currency:          contract.Currency,
+			DueDate:           start.AddDate(0, i, 0).Format("2006-01-02"),
+			Status:            "pending",
+		})
+	}
+	return items
+}
+
+func divideMoney(total Money, parts int, index int) Money {
+	base := total / Money(parts)
+	remainder := int(total % Money(parts))
+	if index <= remainder {
+		return base + 1
+	}
+	return base
+}
+
+type paymentSummary struct {
+	PrincipalPaid     Money
+	InvestorIncome    Money
+	InstallmentIncome Money
+	PenaltyPaid       Money
+}
+
+func (s *Store) applyPaymentLocked(contract *Contract, scheduleID string, amount Money, mode string, paidAt time.Time) (paymentSummary, error) {
+	if mode != "next_month" && mode != "reduce_term" {
+		return paymentSummary{}, errors.New("overpayment_mode must be next_month or reduce_term")
+	}
+	items := s.scheduleByContractLocked(contract.ID)
+	startIndex := -1
+	var totalDue Money
+	for i, item := range items {
+		if item.ID == scheduleID {
+			startIndex = i
+		}
+		if item.Status != "paid" {
+			totalDue += item.TotalAmount + item.PenaltyAmount - item.PaidAmount
+		}
+	}
+	if startIndex == -1 {
+		return paymentSummary{}, errors.New("schedule_id not found")
+	}
+	if amount > totalDue {
+		return paymentSummary{}, errors.New("amount is above remaining debt")
+	}
+
+	summary := paymentSummary{}
+	remaining := amount
+	paidDate := paidAt.Format("2006-01-02")
+	for i := startIndex; i < len(items) && remaining > 0; i++ {
+		item := items[i]
+		if item.Status == "paid" {
+			continue
+		}
+		itemDue := item.TotalAmount + item.PenaltyAmount - item.PaidAmount
+		if itemDue <= 0 {
+			continue
+		}
+		apply := itemDue
+		if remaining < apply {
+			apply = remaining
+		}
+
+		penaltyDue := item.PenaltyAmount
+		if item.PaidAmount > item.TotalAmount {
+			penaltyDue = item.TotalAmount + item.PenaltyAmount - item.PaidAmount
+		}
+		if penaltyDue < 0 {
+			penaltyDue = 0
+		}
+		penaltyPaid := minMoney(apply, penaltyDue)
+		summary.PenaltyPaid += penaltyPaid
+		regularPaid := apply - penaltyPaid
+		if regularPaid > 0 {
+			principalDue := item.PrincipalAmount
+			interestDue := item.InterestAmount
+			alreadyRegular := minMoney(item.PaidAmount, item.TotalAmount)
+			if alreadyRegular > 0 {
+				principalPaidBefore := minMoney(alreadyRegular, principalDue)
+				principalDue -= principalPaidBefore
+				interestDue -= alreadyRegular - principalPaidBefore
+				if interestDue < 0 {
+					interestDue = 0
+				}
+			}
+			principalPaid := minMoney(regularPaid, principalDue)
+			interestPaid := regularPaid - principalPaid
+			summary.PrincipalPaid += principalPaid
+			investorIncome := Money(math.Round(float64(interestPaid) * contract.InvestorShare / 100))
+			summary.InvestorIncome += investorIncome
+			summary.InstallmentIncome += interestPaid - investorIncome
+		}
+
+		item.PaidAmount += apply
+		item.PaidDate = &paidDate
+		if item.PaidAmount >= item.TotalAmount+item.PenaltyAmount {
+			item.Status = "paid"
+			if mode == "reduce_term" && i > startIndex {
+				item.IsEarlyPayment = true
+			}
+		} else {
+			item.Status = "partial"
+		}
+		remaining -= apply
+	}
+	if contract.InvestorID != "" {
+		if investor := s.Investors[contract.InvestorID]; investor != nil {
+			investorPrincipalReturn := Money(math.Round(float64(summary.PrincipalPaid) * contract.InvestorShare / 100))
+			investor.Balance += investorPrincipalReturn + summary.InvestorIncome
+			investor.UpdatedAt = paidAt
+		}
+	}
+	return summary, nil
+}
+
+func minMoney(a, b Money) Money {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func (s *Store) clientDebtLocked(clientID string) Money {
+	var total Money
+	for _, contract := range s.Contracts {
+		if contract.ClientID == clientID && (contract.Status == "active" || contract.Status == "overdue") {
+			total += contract.Remaining
+		}
+	}
+	return total
+}
+
+func (s *Store) scheduleByContractLocked(contractID string) []*ScheduleItem {
+	items := make([]*ScheduleItem, 0)
+	for _, item := range s.Schedules {
+		if item.ContractID == contractID {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].InstallmentNumber < items[j].InstallmentNumber })
+	return items
+}
+
+func (s *Store) refreshOverdueLocked(contractID string) {
+	now := time.Now().UTC()
+	contract := s.Contracts[contractID]
+	hasOverdue := false
+	for _, item := range s.Schedules {
+		if item.ContractID != contractID || item.Status == "paid" {
+			continue
+		}
+		due, err := time.Parse("2006-01-02", item.DueDate)
+		if err != nil || !due.Before(now) {
+			continue
+		}
+		item.DaysOverdue = int(now.Sub(due).Hours() / 24)
+		item.PenaltyAmount = Money(math.Round(float64(item.TotalAmount) * 0.001 * float64(item.DaysOverdue)))
+		if item.Status == "pending" {
+			item.Status = "overdue"
+		}
+		hasOverdue = true
+	}
+	if contract != nil && contract.Status == "active" && hasOverdue {
+		contract.Status = "overdue"
+		contract.UpdatedAt = now
+	}
+}
+
+func loadStore(path string) (*Store, error) {
+	store := &Store{
+		path:              path,
+		Users:             map[string]*User{},
+		Merchants:         map[string]*Merchant{},
+		Investors:         map[string]*Investor{},
+		Products:          map[string]*Product{},
+		Contracts:         map[string]*Contract{},
+		Schedules:         map[string]*ScheduleItem{},
+		Payments:          map[string]*Payment{},
+		PassportDocuments: map[string]*PassportDocument{},
+	}
+	if databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL")); databaseURL != "" {
+		if err := store.loadFromPostgres(databaseURL); err != nil {
+			return nil, err
+		}
+		return store, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return store, nil
+		}
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return store, nil
+	}
+	if err := json.Unmarshal(data, store); err != nil {
+		return nil, err
+	}
+	store.path = path
+	if store.Users == nil {
+		store.Users = map[string]*User{}
+	}
+	if store.Merchants == nil {
+		store.Merchants = map[string]*Merchant{}
+	}
+	if store.Investors == nil {
+		store.Investors = map[string]*Investor{}
+	}
+	if store.Products == nil {
+		store.Products = map[string]*Product{}
+	}
+	if store.Contracts == nil {
+		store.Contracts = map[string]*Contract{}
+	}
+	if store.Schedules == nil {
+		store.Schedules = map[string]*ScheduleItem{}
+	}
+	if store.Payments == nil {
+		store.Payments = map[string]*Payment{}
+	}
+	if store.PassportDocuments == nil {
+		store.PassportDocuments = map[string]*PassportDocument{}
+	}
+	if store.ClientReviews == nil {
+		store.ClientReviews = map[string]*ClientReview{}
+	}
+	if store.AuthCodes == nil {
+		store.AuthCodes = map[string]*AuthCode{}
+	}
+	if store.CheckoutPayments == nil {
+		store.CheckoutPayments = map[string]*CheckoutPayment{}
+	}
+	return store, nil
+}
+
+func (s *Store) saveLocked() error {
+	if s.useDB {
+		return s.savePostgresLocked()
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (s *Store) loadFromPostgres(databaseURL string) error {
+	db, err := sql.Open("postgres", databaseURL)
+	if err != nil {
+		return err
+	}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return err
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS app_state (
+			id TEXT PRIMARY KEY,
+			data JSONB NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`); err != nil {
+		_ = db.Close()
+		return err
+	}
+	s.db = db
+	s.useDB = true
+
+	var raw []byte
+	err = db.QueryRow(`SELECT data FROM app_state WHERE id = 'default'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.savePostgresLocked()
+	}
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, s); err != nil {
+		return err
+	}
+	s.db = db
+	s.useDB = true
+	s.ensureMaps()
+	return nil
+}
+
+func (s *Store) savePostgresLocked() error {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO app_state (id, data, updated_at)
+		VALUES ('default', $1, NOW())
+		ON CONFLICT (id)
+		DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
+	`, data)
+	return err
+}
+
+func (s *Store) ensureMaps() {
+	if s.Users == nil {
+		s.Users = map[string]*User{}
+	}
+	if s.Merchants == nil {
+		s.Merchants = map[string]*Merchant{}
+	}
+	if s.Investors == nil {
+		s.Investors = map[string]*Investor{}
+	}
+	if s.Products == nil {
+		s.Products = map[string]*Product{}
+	}
+	if s.Contracts == nil {
+		s.Contracts = map[string]*Contract{}
+	}
+	if s.Schedules == nil {
+		s.Schedules = map[string]*ScheduleItem{}
+	}
+	if s.Payments == nil {
+		s.Payments = map[string]*Payment{}
+	}
+	if s.PassportDocuments == nil {
+		s.PassportDocuments = map[string]*PassportDocument{}
+	}
+	if s.ClientReviews == nil {
+		s.ClientReviews = map[string]*ClientReview{}
+	}
+	if s.AuthCodes == nil {
+		s.AuthCodes = map[string]*AuthCode{}
+	}
+	if s.CheckoutPayments == nil {
+		s.CheckoutPayments = map[string]*CheckoutPayment{}
+	}
+}
+
+func isAdmin(user *User) bool {
+	return user != nil && user.Role == "admin"
+}
+
+func isTestEmail(email string) bool {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return false
+	}
+	if strings.HasSuffix(email, "@example.com") {
+		return true
+	}
+	if strings.HasSuffix(email, "@local") {
+		return true
+	}
+	return strings.HasPrefix(email, "client-") && strings.Contains(email, "@local")
+}
+
+func isDemoName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(lower, "demo") || strings.Contains(lower, "test store") || strings.Contains(lower, "investor one")
+}
+
+func (s *Store) isTestUserLocked(user *User) bool {
+	if user == nil {
+		return false
+	}
+	if user.IsTest {
+		return true
+	}
+	return isTestEmail(user.Email)
+}
+
+func (s *Store) isTestMerchantLocked(merchant *Merchant) bool {
+	if merchant == nil {
+		return true
+	}
+	if merchant.IsTest {
+		return true
+	}
+	if isTestEmail(merchant.Email) || isDemoName(merchant.Name) {
+		return true
+	}
+	if user := s.Users[merchant.UserID]; user != nil && s.isTestUserLocked(user) {
+		return true
+	}
+	return false
+}
+
+func (s *Store) isTestInvestorLocked(investor *Investor) bool {
+	if investor == nil {
+		return true
+	}
+	if investor.IsTest {
+		return true
+	}
+	return isTestEmail(investor.Email) || isDemoName(investor.Name)
+}
+
+func (s *Store) visibleForViewerLocked(viewer *User, isTestEntity bool) bool {
+	if s.isTestUserLocked(viewer) {
+		return isTestEntity
+	}
+	return !isTestEntity
+}
+
+func (s *Store) visibleClientLocked(viewer *User, client *User) bool {
+	if client == nil || client.Role != "buyer" {
+		return false
+	}
+	return s.visibleForViewerLocked(viewer, s.isTestUserLocked(client))
+}
+
+func (s *Store) visibleMerchantLocked(viewer *User, merchant *Merchant) bool {
+	return s.visibleForViewerLocked(viewer, s.isTestMerchantLocked(merchant))
+}
+
+func (s *Store) visibleInvestorLocked(viewer *User, investor *Investor) bool {
+	return s.visibleForViewerLocked(viewer, s.isTestInvestorLocked(investor))
+}
+
+func (s *Store) visibleContractLocked(viewer *User, contract *Contract) bool {
+	if contract == nil {
+		return false
+	}
+	merchant := s.Merchants[contract.MerchantID]
+	client := s.Users[contract.ClientID]
+	return s.visibleMerchantLocked(viewer, merchant) && s.visibleClientLocked(viewer, client)
+}
+
+func (s *Store) merchantForUserLocked(userID string) *Merchant {
+	for _, merchant := range s.Merchants {
+		if merchant.UserID == userID {
+			return merchant
+		}
+	}
+	return nil
+}
+
+func (s *Store) userOwnsMerchantLocked(user *User, merchantID string) bool {
+	if merchantID == "" {
+		return false
+	}
+	merchant := s.Merchants[merchantID]
+	if merchant == nil || !s.visibleMerchantLocked(user, merchant) {
+		return false
+	}
+	if isAdmin(user) {
+		return true
+	}
+	return merchant.UserID == user.ID
+}
+
+func (s *Store) investorAccessibleLocked(user *User, investor *Investor) bool {
+	if investor == nil || !s.visibleInvestorLocked(user, investor) {
+		return false
+	}
+	if isAdmin(user) {
+		return true
+	}
+	if investor.MerchantID == "" {
+		return false
+	}
+	return s.userOwnsMerchantLocked(user, investor.MerchantID)
+}
+
+func (s *Store) reviewsForClientLocked(viewer *User, clientID string) []*ClientReview {
+	reviews := make([]*ClientReview, 0)
+	for _, review := range s.ClientReviews {
+		if review.ClientID != clientID {
+			continue
+		}
+		merchant := s.Merchants[review.MerchantID]
+		client := s.Users[review.ClientID]
+		if !s.visibleMerchantLocked(viewer, merchant) || !s.visibleClientLocked(viewer, client) {
+			continue
+		}
+		reviews = append(reviews, review)
+	}
+	sort.Slice(reviews, func(i, j int) bool { return reviews[i].CreatedAt.After(reviews[j].CreatedAt) })
+	return reviews
+}
+
+func (s *Store) sellerClientIDsLocked(user *User) map[string]bool {
+	ids := map[string]bool{}
+	for _, contract := range s.Contracts {
+		if !s.userOwnsMerchantLocked(user, contract.MerchantID) || contract.ClientID == "" {
+			continue
+		}
+		client := s.Users[contract.ClientID]
+		if !s.visibleClientLocked(user, client) {
+			continue
+		}
+		ids[contract.ClientID] = true
+	}
+	return ids
+}
+
+func (s *Store) sellerHasClientLocked(user *User, clientID string) bool {
+	return s.sellerClientIDsLocked(user)[clientID]
+}
+
+func (s *Store) clientsRelatedToSellerLocked(user *User) []*User {
+	ids := s.sellerClientIDsLocked(user)
+	clients := make([]*User, 0, len(ids))
+	for id := range ids {
+		if client := s.Users[id]; client != nil && client.Role == "buyer" {
+			clients = append(clients, client)
+		}
+	}
+	sort.Slice(clients, func(i, j int) bool {
+		left := clients[i].LastName + clients[i].FirstName
+		right := clients[j].LastName + clients[j].FirstName
+		if left == right {
+			return clients[i].CreatedAt.Before(clients[j].CreatedAt)
+		}
+		return left < right
+	})
+	return clients
+}
+
+func clientMatchesQuery(client *User, query string) bool {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return false
+	}
+	parts := []string{
+		client.FirstName,
+		client.LastName,
+		client.Phone,
+		client.Passport,
+		client.Email,
+		client.Address,
+		client.RegistrationAddress,
+	}
+	haystack := strings.ToLower(strings.Join(parts, " "))
+	return strings.Contains(haystack, query)
+}
+
+func (s *Store) searchClientsGloballyLocked(viewer *User, query string, limit int) []*User {
+	if limit <= 0 {
+		limit = 20
+	}
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return nil
+	}
+	results := make([]*User, 0, limit)
+	for _, client := range s.Users {
+		if client.Role != "buyer" || !s.visibleClientLocked(viewer, client) {
+			continue
+		}
+		if clientMatchesQuery(client, query) {
+			results = append(results, client)
+		}
+	}
+	sort.Slice(results, func(i, j int) bool {
+		left := results[i].LastName + results[i].FirstName
+		right := results[j].LastName + results[j].FirstName
+		return left < right
+	})
+	if len(results) > limit {
+		results = results[:limit]
+	}
+	return results
+}
+
+func (a *App) requireUser(r *http.Request) (*User, error) {
+	header := r.Header.Get("Authorization")
+	if !strings.HasPrefix(header, "Bearer ") {
+		return nil, errors.New("missing bearer token")
+	}
+	userID, err := a.parseToken(strings.TrimPrefix(header, "Bearer "))
+	if err != nil {
+		return nil, err
+	}
+	a.store.mu.RLock()
+	defer a.store.mu.RUnlock()
+	user := a.store.Users[userID]
+	if user == nil {
+		return nil, errors.New("user not found")
+	}
+	return user, nil
+}
+
+func (a *App) issueToken(userID string, ttl time.Duration) string {
+	payload := fmt.Sprintf("%s|%d", userID, time.Now().Add(ttl).Unix())
+	mac := hmac.New(sha256.New, a.secret)
+	mac.Write([]byte(payload))
+	signature := mac.Sum(nil)
+	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
+func (a *App) parseToken(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return "", errors.New("invalid token")
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", errors.New("invalid token")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", errors.New("invalid token")
+	}
+	mac := hmac.New(sha256.New, a.secret)
+	mac.Write(payloadBytes)
+	if !hmac.Equal(signature, mac.Sum(nil)) {
+		return "", errors.New("invalid token")
+	}
+	payload := string(payloadBytes)
+	fields := strings.Split(payload, "|")
+	if len(fields) != 2 {
+		return "", errors.New("invalid token")
+	}
+	exp, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || time.Now().Unix() > exp {
+		return "", errors.New("token expired")
+	}
+	return fields[0], nil
+}
+
+func hashPassword(password string) string {
+	salt := randomHex(16)
+	sum := sha256.Sum256([]byte(salt + ":" + password))
+	return salt + ":" + hex.EncodeToString(sum[:])
+}
+
+func checkPassword(encoded string, password string) bool {
+	parts := strings.Split(encoded, ":")
+	if len(parts) != 2 {
+		return false
+	}
+	sum := sha256.Sum256([]byte(parts[0] + ":" + password))
+	expected := []byte(parts[1])
+	actual := []byte(hex.EncodeToString(sum[:]))
+	return subtle.ConstantTimeCompare(expected, actual) == 1
+}
+
+func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
+	defer r.Body.Close()
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func splitPath(path string) []string {
+	raw := strings.Split(strings.Trim(path, "/"), "/")
+	parts := make([]string, 0, len(raw))
+	for _, part := range raw {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+func parseDateOrToday(value string) (time.Time, error) {
+	if strings.TrimSpace(value) == "" {
+		now := time.Now().UTC()
+		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), nil
+	}
+	return time.Parse("2006-01-02", value)
+}
+
+func newID() string {
+	return randomHex(16)
+}
+
+func randomHex(bytesCount int) string {
+	buf := make([]byte, bytesCount)
+	if _, err := rand.Read(buf); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(buf)
+}
+
+func getenv(key, fallback string) string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	return value
+}
