@@ -5,9 +5,8 @@ services:
     environment:
       POSTGRES_DB: installment
       POSTGRES_USER: installment
-      POSTGRES_PASSWORD: installment
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-installment}
+    # Порт не публикуется — доступ только из сети compose (app, backup).
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -16,20 +15,42 @@ services:
       timeout: 3s
       retries: 10
 
+  passport-ocr-russian:
+    build: ./services/russian-docs-ocr
+    container_name: installment-passport-ocr-russian
+    environment:
+      RUSSIAN_DOCS_OCR_FORMAT: ONNX
+      RUSSIAN_DOCS_OCR_DEVICE: cpu
+    expose:
+      - "8090"
+    # Не публикуем порт наружу — только внутренняя сеть Docker.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
   app:
     build: .
     container_name: installment-go
     depends_on:
       postgres:
         condition: service_healthy
+      passport-ocr-russian:
+        condition: service_started
+    env_file:
+      - .env
     environment:
+      RUSSIAN_DOCS_OCR_URL: "http://passport-ocr-russian:8090"
+      PASSPORT_OCR_TIMEOUT_SEC: "180"
       ADDR: ":8080"
-      INSTALLMENT_SECRET: "dev-secret-change-me"
-      DATABASE_URL: "postgres://installment:installment@postgres:5432/installment?sslmode=disable"
-      APP_BASE_URL: "http://localhost:8080"
-      AUTH_DEV_MODE: "true"
-      # При AUTH_DEV_MODE=false и без SMTP код всё равно отдаётся в JSON (dev_code), иначе подтверждение email невозможно.
-      # При настроенном SMTP и false код только в письме; при ошибке SMTP dev_code снова попадёт в ответ.
+      INSTALLMENT_SECRET: ${INSTALLMENT_SECRET:-dev-secret-change-me}
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgres://installment:${POSTGRES_PASSWORD:-installment}@postgres:5432/installment?sslmode=disable
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+      AUTH_DEV_MODE: ${AUTH_DEV_MODE:-true}
+      # dev_code в API только при AUTH_DEV_MODE=true и APP_ENV≠production
       # GOOGLE_CLIENT_SECRET: ""
       # VK_CLIENT_ID: ""
       # VK_CLIENT_SECRET: ""
@@ -43,7 +64,29 @@ services:
       # YOOKASSA_SHOP_ID: ""
       # YOOKASSA_SECRET_KEY: ""
     ports:
-      - "8080:8080"
+      - "${APP_BIND:-127.0.0.1:8080}:8080"
+
+  backup:
+    image: postgres:16-alpine
+    container_name: installment-backup
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: installment
+      PGPASSWORD: ${POSTGRES_PASSWORD:-installment}
+      PGDATABASE: installment
+      BACKUP_DIR: /backups
+      RETENTION_COUNT: "7"
+      TZ: ${BACKUP_TZ:-Europe/Moscow}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup.sh:/backup/backup.sh:ro
+      - ./scripts/backup-entrypoint.sh:/backup/entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/backup/entrypoint.sh"]
 
 volumes:
   postgres-data:

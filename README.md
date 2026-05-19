@@ -24,6 +24,22 @@ Recommended with PostgreSQL:
 docker compose up --build
 ```
 
+### Ежедневные бэкапы
+
+Сервис `backup` в `docker-compose.yml` создаёт дамп PostgreSQL **каждый день в 00:00** (часовой пояс `BACKUP_TZ`, по умолчанию `Europe/Moscow`) и хранит **последние 7** копии в каталоге `backups/`.
+
+Ручной запуск:
+
+```bash
+docker compose exec backup /backup/backup.sh
+```
+
+Восстановление из дампа:
+
+```bash
+pg_restore -h localhost -U installment -d installment --clean --if-exists backups/installment-YYYY-MM-DD.dump
+```
+
 Then open:
 
 ```text

@@ -9,7 +9,6 @@ RUN go mod tidy && go build -o /out/installment-go .
 FROM alpine:3.20
 
 WORKDIR /app
-RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-rus tesseract-ocr-data-eng
 COPY --from=build /out/installment-go /app/installment-go
 EXPOSE 8080
 ENV ADDR=:8080

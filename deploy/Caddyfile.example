@@ -1,0 +1,11 @@
+# Пример для /etc/caddy/Caddyfile (после настройки DNS на IP VPS)
+ваш-домен.ru {
+    reverse_proxy 127.0.0.1:8080
+}
+
+# В .env на сервере:
+# APP_BASE_URL=https://ваш-домен.ru
+# APP_BIND=127.0.0.1:8080
+# APP_ENV=production
+# AUTH_DEV_MODE=false
+# + SMTP_*

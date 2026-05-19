@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"embed"
 	"encoding/base64"
@@ -18,7 +17,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -149,11 +147,12 @@ type PassportDocument struct {
 	RegistrationFileName    string      `json:"registration_file_name,omitempty"`
 	MainPageContentType     string      `json:"main_page_content_type,omitempty"`
 	RegistrationContentType string      `json:"registration_content_type,omitempty"`
-	MainPageBase64          string      `json:"main_page_base64,omitempty"`
-	RegistrationBase64      string      `json:"registration_base64,omitempty"`
-	OCRText                 string      `json:"ocr_text,omitempty"`
+	MainPageBase64          string      `json:"-"`
+	RegistrationBase64      string      `json:"-"`
+	DocType                 string      `json:"doc_type,omitempty"`
 	Extracted               ClientInput `json:"extracted"`
 	MissingFields           []string    `json:"missing_fields"`
+	Hints                   []string    `json:"hints,omitempty"`
 	CreatedAt               time.Time   `json:"created_at"`
 }
 
@@ -194,8 +193,10 @@ type Contract struct {
 	DownPayment    Money     `json:"down_payment"`
 	InterestRate   float64   `json:"interest_rate"`
 	Commission     Money     `json:"commission"`
-	InvestorShare  float64   `json:"investor_share"`
-	InvestorFunded Money     `json:"investor_funded"`
+	InvestorShare          float64                      `json:"investor_share"`
+	InvestorFunded         Money                        `json:"investor_funded"`
+	InvestorIncomePercent  float64                      `json:"investor_income_percent"`
+	InvestorAllocations    []ContractInvestorAllocation `json:"investor_allocations,omitempty"`
 	Status         string    `json:"status"`
 	StartDate      string    `json:"start_date"`
 	EndDate        string    `json:"end_date"`
@@ -267,6 +268,7 @@ type Store struct {
 type App struct {
 	store       *Store
 	secret      []byte
+	authLimiter *rateLimiter
 	oauthMu     sync.Mutex
 	oauthStates map[string]oauthState
 }
@@ -278,6 +280,7 @@ func main() {
 		log.Fatalf("load store: %v", err)
 	}
 	store.mu.Lock()
+	sanitizePassportDocuments(store.PassportDocuments)
 	report := store.reconcileLocked()
 	if err := store.saveLocked(); err != nil {
 		store.mu.Unlock()
@@ -286,20 +289,28 @@ func main() {
 	store.mu.Unlock()
 	log.Printf("data reconciled: %+v", report)
 
+	secret := []byte(getenv("INSTALLMENT_SECRET", "dev-secret-change-me"))
+	validateSecurityConfig(secret)
+	if err := validateRussianDocsOCRURL(russianDocsOCRURL()); err != nil {
+		log.Fatalf("passport OCR URL: %v", err)
+	}
+
 	app := &App{
 		store:       store,
-		secret:      []byte(getenv("INSTALLMENT_SECRET", "dev-secret-change-me")),
+		secret:      secret,
+		authLimiter: newRateLimiter(),
 		oauthStates: map[string]oauthState{},
 	}
 
 	addr := getenv("ADDR", ":8080")
-	log.Printf("installment service listening on %s", addr)
+	log.Printf("installment service listening on %s (APP_ENV=%s)", addr, appEnv())
 	if store.useDB {
 		log.Printf("data store: postgres")
 	} else {
 		log.Printf("data file: %s", dataPath)
 	}
-	if err := http.ListenAndServe(addr, http.HandlerFunc(app.route)); err != nil {
+	handler := app.securityMiddleware(http.HandlerFunc(app.route))
+	if err := http.ListenAndServe(addr, handler); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -439,7 +450,7 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			if !a.store.visibleForViewerLocked(user, a.store.isTestUserLocked(u)) {
 				continue
 			}
-			users = append(users, u)
+			users = append(users, publicUser(u))
 		}
 		sort.Slice(users, func(i, j int) bool { return users[i].CreatedAt.Before(users[j].CreatedAt) })
 		writeJSON(w, http.StatusOK, users)
@@ -453,7 +464,7 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			writeError(w, http.StatusNotFound, "user not found")
 			return
 		}
-		writeJSON(w, http.StatusOK, found)
+		writeJSON(w, http.StatusOK, publicUser(found))
 		return
 	}
 	writeError(w, http.StatusNotFound, "not found")
@@ -1093,14 +1104,16 @@ func (a *App) handleProducts(w http.ResponseWriter, r *http.Request, parts []str
 func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
 	if len(parts) == 2 && r.Method == http.MethodPost {
 		var req struct {
-			ClientID           string      `json:"client_id"`
-			Client             ClientInput `json:"client"`
-			ProductID          string      `json:"product_id"`
-			AdHocProductName   string      `json:"adhoc_product_name"`
-			AdHocProductPrice  Money       `json:"adhoc_product_price"`
-			AdHocMarkupPercent float64     `json:"adhoc_markup_percent"`
-			InvestorID         string      `json:"investor_id"`
-			InvestorShare      float64     `json:"investor_share"`
+			ClientID            string                        `json:"client_id"`
+			Client              ClientInput                   `json:"client"`
+			ProductID           string                        `json:"product_id"`
+			AdHocProductName    string                        `json:"adhoc_product_name"`
+			AdHocProductPrice   Money                         `json:"adhoc_product_price"`
+			AdHocMarkupPercent  float64                       `json:"adhoc_markup_percent"`
+			InvestorID            string                        `json:"investor_id"`
+			InvestorShare         float64                       `json:"investor_share"`
+			InvestorIncomePercent float64                       `json:"investor_income_percent"`
+			InvestorAllocations   []contractInvestorAmountInput `json:"investor_allocations"`
 			TermMonths         int         `json:"term_months"`
 			DownPayment        Money       `json:"down_payment"`
 			InterestRate       float64     `json:"interest_rate"`
@@ -1119,7 +1132,7 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 			return
 		}
 		if !hasActiveSubscription(user) {
-			if req.InvestorID != "" {
+			if req.InvestorID != "" || len(req.InvestorAllocations) > 0 {
 				a.writeSubscriptionRequired(w, "Инвесторы в договоре доступны по тарифу 500 ₽/мес")
 				return
 			}
@@ -1197,26 +1210,6 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 				return
 			}
 		}
-		var investor *Investor
-		if req.InvestorID != "" {
-			investor = a.store.Investors[req.InvestorID]
-			if investor == nil {
-				writeError(w, http.StatusBadRequest, "investor_id does not exist")
-				return
-			}
-			if !a.store.investorAccessibleLocked(user, investor) {
-				writeError(w, http.StatusForbidden, "investor belongs to another seller")
-				return
-			}
-			if req.InvestorShare <= 0 {
-				req.InvestorShare = 100
-			}
-			if req.InvestorShare > 100 {
-				writeError(w, http.StatusBadRequest, "investor_share cannot be above 100")
-				return
-			}
-		}
-
 		terms, err := calculateTerms(product, req.TermMonths, req.DownPayment, req.InterestRate)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -1239,40 +1232,38 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 			return
 		}
 		now := time.Now().UTC()
-		investorFunded := Money(0)
-		if investor != nil {
-			investorFunded = Money(math.Round(float64(terms.Principal) * req.InvestorShare / 100))
-			if investor.Balance < investorFunded {
-				writeError(w, http.StatusUnprocessableEntity, "investor balance is not enough")
-				return
-			}
-			investor.Balance -= investorFunded
-			investor.UpdatedAt = now
+		investorAllocations, err := a.store.resolveContractInvestorAllocations(user, terms.Principal, req.InvestorAllocations, req.InvestorID, req.InvestorShare, req.InvestorIncomePercent)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := a.store.fundContractInvestorsLocked(investorAllocations, now); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
 		}
 		contract := &Contract{
-			ID:             newID(),
-			Number:         "C-" + now.Format("20060102") + "-" + strings.ToUpper(randomHex(3)),
-			ClientID:       client.ID,
-			MerchantID:     product.MerchantID,
-			ProductID:      product.ID,
-			InvestorID:     req.InvestorID,
-			TotalAmount:    terms.TotalAmount,
-			Currency:       product.Currency,
-			TermMonths:     req.TermMonths,
-			MonthlyPayment: terms.MonthlyPayment,
-			DownPayment:    req.DownPayment,
-			InterestRate:   req.InterestRate,
-			Commission:     terms.Commission,
-			InvestorShare:  req.InvestorShare,
-			InvestorFunded: investorFunded,
+			ID:                  newID(),
+			Number:              "C-" + now.Format("20060102") + "-" + strings.ToUpper(randomHex(3)),
+			ClientID:            client.ID,
+			MerchantID:          product.MerchantID,
+			ProductID:           product.ID,
+			InvestorAllocations: investorAllocations,
+			TotalAmount:         terms.TotalAmount,
+			Currency:            product.Currency,
+			TermMonths:          req.TermMonths,
+			MonthlyPayment:      terms.MonthlyPayment,
+			DownPayment:         req.DownPayment,
+			InterestRate:        req.InterestRate,
+			Commission:          terms.Commission,
 			Status:         "active",
 			StartDate:      start.Format("2006-01-02"),
 			EndDate:        start.AddDate(0, req.TermMonths, 0).Format("2006-01-02"),
 			Remaining:      terms.TotalAmount,
 			Notes:          strings.TrimSpace(req.Notes),
 			CreatedAt:      now,
-			UpdatedAt:      now,
+			UpdatedAt: now,
 		}
+		syncContractInvestorSummary(contract)
 		a.store.Contracts[contract.ID] = contract
 		for _, item := range buildSchedule(contract, start) {
 			a.store.Schedules[item.ID] = item
@@ -1362,14 +1353,19 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 				payments = append(payments, payment)
 			}
 		}
+		var investor *Investor
+		if contract.InvestorID != "" {
+			investor = a.store.Investors[contract.InvestorID]
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"contract": contract,
-			"client":   a.store.Users[contract.ClientID],
-			"product":  a.store.Products[contract.ProductID],
-			"merchant": a.store.Merchants[contract.MerchantID],
-			"investor": a.store.Investors[contract.InvestorID],
-			"schedule": a.store.scheduleByContractLocked(contractID),
-			"payments": payments,
+			"contract":  contract,
+			"client":    a.store.Users[contract.ClientID],
+			"product":   a.store.Products[contract.ProductID],
+			"merchant":  a.store.Merchants[contract.MerchantID],
+			"investor":  investor,
+			"investors": contractInvestorDetails(a.store, contract),
+			"schedule":  a.store.scheduleByContractLocked(contractID),
+			"payments":  payments,
 		})
 		return
 	}
@@ -1597,9 +1593,6 @@ func (a *App) handlePassport(w http.ResponseWriter, r *http.Request, parts []str
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if !a.requirePaidSubscription(w, user, "OCR паспорта доступен по тарифу 500 ₽/мес") {
-		return
-	}
 	if err := r.ParseMultipartForm(20 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "multipart form is required")
 		return
@@ -1610,38 +1603,40 @@ func (a *App) handlePassport(w http.ResponseWriter, r *http.Request, parts []str
 		return
 	}
 	defer mainFile.Close()
-	regFile, regHeader, err := r.FormFile("registration_page")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "registration_page photo is required")
-		return
-	}
-	defer regFile.Close()
 	mainBytes, err := io.ReadAll(io.LimitReader(mainFile, 10<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "cannot read main_page")
 		return
 	}
-	regBytes, err := io.ReadAll(io.LimitReader(regFile, 10<<20))
+	regBytes := mainBytes
+	regHeader := mainHeader
+	if regFile, regFileHeader, err := r.FormFile("registration_page"); err == nil {
+		defer regFile.Close()
+		regHeader = regFileHeader
+		regBytes, err = io.ReadAll(io.LimitReader(regFile, 10<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "cannot read registration_page")
+			return
+		}
+	}
+	hasRegistrationPage := regHeader.Filename != mainHeader.Filename && len(regBytes) > 0
+	extracted, docType, err := callRussianDocsOCR(mainBytes, regBytes, mainHeader.Filename, regHeader.Filename, hasRegistrationPage)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "cannot read registration_page")
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	mainText := runOCR(mainBytes, filepath.Ext(mainHeader.Filename))
-	regText := runOCR(regBytes, filepath.Ext(regHeader.Filename))
-	extracted := extractPassportFields(mainText + "\n" + regText)
-	extracted.Address = firstNonEmpty(extracted.RegistrationAddress, extracted.Address)
-	missing := missingClientFields(extracted)
+	missing := missingPassportExtractFields(extracted)
+	hints := passportExtractHints(extracted, hasRegistrationPage)
 	doc := &PassportDocument{
 		ID:                      newID(),
 		MainPageFileName:        mainHeader.Filename,
 		RegistrationFileName:    regHeader.Filename,
 		MainPageContentType:     mainHeader.Header.Get("Content-Type"),
 		RegistrationContentType: regHeader.Header.Get("Content-Type"),
-		MainPageBase64:          base64.StdEncoding.EncodeToString(mainBytes),
-		RegistrationBase64:      base64.StdEncoding.EncodeToString(regBytes),
-		OCRText:                 strings.TrimSpace(mainText + "\n" + regText),
+		DocType:                 docType,
 		Extracted:               extracted,
 		MissingFields:           missing,
+		Hints:                   hints,
 		CreatedAt:               time.Now().UTC(),
 	}
 	a.store.mu.Lock()
@@ -1651,7 +1646,7 @@ func (a *App) handlePassport(w http.ResponseWriter, r *http.Request, parts []str
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, doc)
+	writeJSON(w, http.StatusOK, passportDocumentPublic(doc))
 }
 
 func (a *App) handleExport(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
@@ -1745,6 +1740,10 @@ func (a *App) handleImport(w http.ResponseWriter, r *http.Request, parts []strin
 }
 
 func (a *App) handleAdmin(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if !isAdmin(user) {
+		writeError(w, http.StatusForbidden, "admin only")
+		return
+	}
 	if len(parts) != 3 || parts[2] != "reconcile" || r.Method != http.MethodPost {
 		writeError(w, http.StatusNotFound, "not found")
 		return
@@ -1984,11 +1983,9 @@ func (s *Store) reconcileLocked() ReconcileReport {
 			user.EmailVerified = true
 		} else if user.GoogleID != "" && isValidEmail(user.Email) && user.EmailVerified {
 			// keep google oauth users ready
-		} else if !user.EmailVerified && isValidEmail(user.Email) && user.PasswordHash != "" && !isTestEmail(user.Email) {
-			user.EmailVerified = true
 		}
 		if user.PasswordHash == "" {
-			user.PasswordHash = hashPassword("secret")
+			user.PasswordHash = hashPassword(randomHex(32))
 			report.UsersFixed++
 		}
 		if user.Role == "" {
@@ -2394,64 +2391,6 @@ func markupForTerm(product *Product, months int) (float64, bool) {
 	return 0, false
 }
 
-func runOCR(data []byte, ext string) string {
-	if ext == "" {
-		ext = ".jpg"
-	}
-	tmp, err := os.CreateTemp("", "passport-*"+ext)
-	if err != nil {
-		return ""
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return ""
-	}
-	_ = tmp.Close()
-	out, err := exec.Command("tesseract", tmp.Name(), "stdout", "-l", "rus+eng", "--psm", "6").CombinedOutput()
-	if err != nil {
-		return ""
-	}
-	return string(out)
-}
-
-func extractPassportFields(text string) ClientInput {
-	normalized := strings.ToUpper(strings.ReplaceAll(text, "\r", "\n"))
-	input := ClientInput{}
-	if match := regexp.MustCompile(`\b(\d{2}\s?\d{2}\s?\d{6})\b`).FindStringSubmatch(normalized); len(match) > 1 {
-		input.Passport = strings.Join(strings.Fields(match[1]), " ")
-	}
-	if match := regexp.MustCompile(`(?m)ФАМИЛИЯ\s+([А-ЯЁ-]+)`).FindStringSubmatch(normalized); len(match) > 1 {
-		input.LastName = titleRu(match[1])
-	}
-	if match := regexp.MustCompile(`(?m)\bИМЯ\s+([А-ЯЁ-]+)`).FindStringSubmatch(normalized); len(match) > 1 {
-		input.FirstName = titleRu(match[1])
-	}
-	if match := regexp.MustCompile(`(?m)ДАТА\s+ВЫДАЧИ\s+(\d{2}[.\-/]\d{2}[.\-/]\d{4})`).FindStringSubmatch(normalized); len(match) > 1 {
-		input.PassportIssueDate = strings.ReplaceAll(match[1], "/", ".")
-	}
-	if match := regexp.MustCompile(`(?m)ДАТА\s+РОЖДЕНИЯ\s+(\d{2}[.\-/]\d{2}[.\-/]\d{4})`).FindStringSubmatch(normalized); len(match) > 1 {
-		input.BirthDate = strings.ReplaceAll(match[1], "/", ".")
-	}
-	if match := regexp.MustCompile(`(?m)ВЫДАН\s+(.+)`).FindStringSubmatch(normalized); len(match) > 1 {
-		input.PassportIssuedBy = strings.TrimSpace(match[1])
-	}
-	if match := regexp.MustCompile(`(?m)(?:ЗАРЕГИСТРИРОВАН|АДРЕС|МЕСТО ЖИТЕЛЬСТВА)[:\s]+(.+)`).FindStringSubmatch(normalized); len(match) > 1 {
-		input.RegistrationAddress = strings.TrimSpace(match[1])
-	}
-	return input
-}
-
-func titleRu(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return ""
-	}
-	runes := []rune(value)
-	runes[0] = []rune(strings.ToUpper(string(runes[0])))[0]
-	return string(runes)
-}
-
 func missingClientFields(input ClientInput) []string {
 	checks := map[string]string{
 		"first_name": input.FirstName,
@@ -2468,6 +2407,32 @@ func missingClientFields(input ClientInput) []string {
 	}
 	sort.Strings(missing)
 	return missing
+}
+
+// missingPassportExtractFields lists fields expected from passport OCR (phone is not on a passport).
+func missingPassportExtractFields(input ClientInput) []string {
+	checks := map[string]string{
+		"first_name": input.FirstName,
+		"last_name":  input.LastName,
+		"passport":   input.Passport,
+		"address":    firstNonEmpty(input.Address, input.RegistrationAddress),
+	}
+	missing := make([]string, 0)
+	for field, value := range checks {
+		if strings.TrimSpace(value) == "" {
+			missing = append(missing, field)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+func passportExtractHints(input ClientInput, hasRegistrationPage bool) []string {
+	hints := make([]string, 0)
+	if !hasRegistrationPage && strings.TrimSpace(firstNonEmpty(input.Address, input.RegistrationAddress)) == "" {
+		hints = append(hints, "Для адреса загрузите отдельное фото страницы с пропиской.")
+	}
+	return hints
 }
 
 func firstNonEmpty(values ...string) string {
@@ -2819,7 +2784,7 @@ func (s *Store) applyPaymentLocked(contract *Contract, scheduleID string, amount
 			principalPaid := minMoney(regularPaid, principalDue)
 			interestPaid := regularPaid - principalPaid
 			summary.PrincipalPaid += principalPaid
-			investorIncome := Money(math.Round(float64(interestPaid) * contract.InvestorShare / 100))
+			investorIncome := Money(math.Round(float64(interestPaid) * contractInvestorIncomePercent(contract) / 100))
 			summary.InvestorIncome += investorIncome
 			summary.InstallmentIncome += interestPaid - investorIncome
 		}
@@ -2836,13 +2801,7 @@ func (s *Store) applyPaymentLocked(contract *Contract, scheduleID string, amount
 		}
 		remaining -= apply
 	}
-	if contract.InvestorID != "" {
-		if investor := s.Investors[contract.InvestorID]; investor != nil {
-			investorPrincipalReturn := Money(math.Round(float64(summary.PrincipalPaid) * contract.InvestorShare / 100))
-			investor.Balance += investorPrincipalReturn + summary.InvestorIncome
-			investor.UpdatedAt = paidAt
-		}
-	}
+	s.creditContractInvestorsLocked(contract, summary, paidAt)
 	return summary, nil
 }
 
@@ -2915,6 +2874,8 @@ func loadStore(path string) (*Store, error) {
 		if err := store.loadFromPostgres(databaseURL); err != nil {
 			return nil, err
 		}
+		migrateAllContractInvestors(store)
+		sanitizePassportDocuments(store.PassportDocuments)
 		return store, nil
 	}
 	data, err := os.ReadFile(path)
@@ -2955,6 +2916,7 @@ func loadStore(path string) (*Store, error) {
 	if store.PassportDocuments == nil {
 		store.PassportDocuments = map[string]*PassportDocument{}
 	}
+	sanitizePassportDocuments(store.PassportDocuments)
 	if store.ClientReviews == nil {
 		store.ClientReviews = map[string]*ClientReview{}
 	}
@@ -2964,6 +2926,7 @@ func loadStore(path string) (*Store, error) {
 	if store.CheckoutPayments == nil {
 		store.CheckoutPayments = map[string]*CheckoutPayment{}
 	}
+	migrateAllContractInvestors(store)
 	return store, nil
 }
 
@@ -3305,11 +3268,14 @@ func (s *Store) searchClientsGloballyLocked(viewer *User, query string, limit in
 }
 
 func (a *App) requireUser(r *http.Request) (*User, error) {
-	header := r.Header.Get("Authorization")
-	if !strings.HasPrefix(header, "Bearer ") {
-		return nil, errors.New("missing bearer token")
+	token := sessionTokenFromRequest(r)
+	if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
+		token = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 	}
-	userID, err := a.parseToken(strings.TrimPrefix(header, "Bearer "))
+	if token == "" {
+		return nil, errors.New("unauthorized")
+	}
+	userID, err := a.parseToken(token)
 	if err != nil {
 		return nil, err
 	}
@@ -3358,23 +3324,6 @@ func (a *App) parseToken(token string) (string, error) {
 		return "", errors.New("token expired")
 	}
 	return fields[0], nil
-}
-
-func hashPassword(password string) string {
-	salt := randomHex(16)
-	sum := sha256.Sum256([]byte(salt + ":" + password))
-	return salt + ":" + hex.EncodeToString(sum[:])
-}
-
-func checkPassword(encoded string, password string) bool {
-	parts := strings.Split(encoded, ":")
-	if len(parts) != 2 {
-		return false
-	}
-	sum := sha256.Sum256([]byte(parts[0] + ":" + password))
-	expected := []byte(parts[1])
-	actual := []byte(hex.EncodeToString(sum[:]))
-	return subtle.ConstantTimeCompare(expected, actual) == 1
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) bool {

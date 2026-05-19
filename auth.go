@@ -77,27 +77,6 @@ func (a *App) authPayload(user *User, merchant *Merchant) map[string]any {
 	return payload
 }
 
-func authDevMode() bool {
-	smtpConfigured := strings.TrimSpace(os.Getenv("SMTP_HOST")) != ""
-	if v := strings.TrimSpace(os.Getenv("AUTH_DEV_MODE")); v != "" {
-		if v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes") {
-			return true
-		}
-		if v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "no") {
-			// Явно выключили dev, но без SMTP письма не уйдут — оставляем выдачу кода в API
-			if !smtpConfigured {
-				return true
-			}
-			return false
-		}
-	}
-	return !smtpConfigured
-}
-
-func exposeAuthCodeInAPI(devCode string, sendErr error) bool {
-	return devCode != "" && (authDevMode() || sendErr != nil)
-}
-
 func appBaseURL() string {
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
 	if base == "" {
@@ -120,6 +99,8 @@ func (a *App) handleAuth(w http.ResponseWriter, r *http.Request, parts []string)
 		a.authProviders(w, r)
 	case "session":
 		a.authSession(w, r)
+	case "logout":
+		a.authLogout(w, r)
 	case "oauth":
 		if len(parts) < 4 {
 			writeError(w, http.StatusNotFound, "not found")
@@ -170,12 +151,24 @@ func (a *App) authSession(w http.ResponseWriter, r *http.Request) {
 	a.store.mu.RLock()
 	defer a.store.mu.RUnlock()
 	merchant := a.store.merchantForUserLocked(user.ID)
-	writeJSON(w, http.StatusOK, a.authPayload(user, merchant))
+	a.writeAuthJSON(w, http.StatusOK, user, merchant, nil)
+}
+
+func (a *App) authLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	a.clearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (a *App) authRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !a.rateLimitAuth(w, r) {
 		return
 	}
 	var req struct {
@@ -239,16 +232,19 @@ func (a *App) authRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	payload := a.authPayload(user, merchant)
+	extras := map[string]any{}
 	if exposeAuthCodeInAPI(devCode, sendErr) {
-		payload["dev_code"] = devCode
+		extras["dev_code"] = devCode
 	}
-	writeJSON(w, http.StatusCreated, payload)
+	a.writeAuthJSON(w, http.StatusCreated, user, merchant, extras)
 }
 
 func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !a.rateLimitAuth(w, r) {
 		return
 	}
 	var req struct {
@@ -276,7 +272,16 @@ func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
-	writeJSON(w, http.StatusOK, a.authPayload(user, merchant))
+	if upgraded := upgradePasswordHashIfLegacy(user.PasswordHash, req.Password); upgraded != user.PasswordHash {
+		a.store.mu.Lock()
+		if found := a.store.Users[user.ID]; found != nil {
+			found.PasswordHash = upgraded
+			user.PasswordHash = upgraded
+			_ = a.store.saveLocked()
+		}
+		a.store.mu.Unlock()
+	}
+	a.writeAuthJSON(w, http.StatusOK, user, merchant, nil)
 }
 
 func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
@@ -377,7 +382,7 @@ func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, a.authPayload(user, a.store.merchantForUserLocked(user.ID)))
+		a.writeAuthJSON(w, http.StatusOK, user, a.store.merchantForUserLocked(user.ID), nil)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -634,15 +639,13 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 		_ = user
 		return
 	}
-	user, merchant, token, err := a.loginOrCreateOAuthUser(profile)
+	_, _, token, err := a.loginOrCreateOAuthUser(profile)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_ = user
-	_ = merchant
-	redirectURL := fmt.Sprintf("%s/?auth_token=%s", appBaseURL(), url.QueryEscape(token))
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	a.setSessionCookie(w, token)
+	http.Redirect(w, r, appBaseURL()+"/?oauth=success", http.StatusFound)
 }
 
 type oauthProfile struct {
@@ -752,7 +755,7 @@ func (a *App) oauthTelegram(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, a.authPayload(user, merchant))
+	a.writeAuthJSON(w, http.StatusOK, user, merchant, nil)
 }
 
 func verifyTelegramAuth(data map[string]string, botToken string) bool {
@@ -1114,7 +1117,7 @@ func (a *App) oauthUnlink(w http.ResponseWriter, r *http.Request, provider strin
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, a.authPayload(found, a.store.merchantForUserLocked(found.ID)))
+	a.writeAuthJSON(w, http.StatusOK, found, a.store.merchantForUserLocked(found.ID), nil)
 }
 
 func (a *App) oauthTelegramLink(w http.ResponseWriter, r *http.Request) {
@@ -1147,7 +1150,7 @@ func (a *App) oauthTelegramLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, a.authPayload(found, a.store.merchantForUserLocked(found.ID)))
+	a.writeAuthJSON(w, http.StatusOK, found, a.store.merchantForUserLocked(found.ID), nil)
 }
 
 func (a *App) parseTelegramAuthRequest(w http.ResponseWriter, r *http.Request) (map[string]string, bool) {
@@ -1207,29 +1210,29 @@ func (a *App) createSellerMerchantLocked(user *User, storeName, email, phone str
 
 func (a *App) issueAuthCodeLocked(userID, email, purpose string) (string, error) {
 	a.store.purgeExpiredAuthCodesLocked()
-	code := randomDigits(6)
+	plainCode := randomDigits(6)
 	now := time.Now().UTC()
 	entry := &AuthCode{
 		ID:        newID(),
 		UserID:    userID,
 		Email:     strings.ToLower(strings.TrimSpace(email)),
-		Code:      code,
+		Code:      a.hashAuthCode(plainCode),
 		Purpose:   purpose,
 		ExpiresAt: now.Add(15 * time.Minute),
 		CreatedAt: now,
 	}
 	a.store.AuthCodes[entry.ID] = entry
 	subject := "Код подтверждения Installment Go"
-	body := fmt.Sprintf("Ваш код: %s\nКод действует 15 минут.", code)
+	body := fmt.Sprintf("Ваш код: %s\nКод действует 15 минут.", plainCode)
 	if purpose == "password_reset" {
 		subject = "Сброс пароля Installment Go"
-		body = fmt.Sprintf("Код для сброса пароля: %s\nКод действует 15 минут.", code)
+		body = fmt.Sprintf("Код для сброса пароля: %s\nКод действует 15 минут.", plainCode)
 	}
 	sendErr := a.sendEmail(email, subject, body)
 	if sendErr != nil {
 		log.Printf("send email failed: %v", sendErr)
 	}
-	return code, sendErr
+	return plainCode, sendErr
 }
 
 func (a *App) verifyAuthCodeLocked(userID, email, code, purpose string) bool {
@@ -1237,7 +1240,7 @@ func (a *App) verifyAuthCodeLocked(userID, email, code, purpose string) bool {
 	email = strings.ToLower(strings.TrimSpace(email))
 	code = strings.TrimSpace(code)
 	for id, entry := range a.store.AuthCodes {
-		if entry.UserID == userID && entry.Email == email && entry.Code == code && entry.Purpose == purpose {
+		if entry.UserID == userID && entry.Email == email && entry.Purpose == purpose && a.verifyAuthCodeHash(entry.Code, code) {
 			delete(a.store.AuthCodes, id)
 			return true
 		}
@@ -1273,8 +1276,10 @@ func randomDigits(length int) string {
 func (a *App) sendEmail(to, subject, body string) error {
 	host := strings.TrimSpace(os.Getenv("SMTP_HOST"))
 	if host == "" {
-		log.Printf("DEV EMAIL to=%s subject=%s body=%s", to, subject, body)
-		return nil
+		if authDevMode() {
+			log.Printf("DEV EMAIL to=%s subject=%s (SMTP not configured)", to, subject)
+		}
+		return fmt.Errorf("smtp not configured")
 	}
 	port := strings.TrimSpace(os.Getenv("SMTP_PORT"))
 	if port == "" {

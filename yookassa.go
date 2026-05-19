@@ -233,22 +233,28 @@ func (a *App) yookassaWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
 		return
 	}
+	if !yookassaEnabled() {
+		if isProduction() {
+			writeError(w, http.StatusServiceUnavailable, "yookassa is disabled")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		return
+	}
 	yookassaID := notification.Object.ID
 	if yookassaID == "" {
 		writeError(w, http.StatusBadRequest, "missing payment id")
 		return
 	}
-	if yookassaEnabled() {
-		remote, err := a.fetchYooKassaPayment(yookassaID)
-		if err != nil {
-			log.Printf("yookassa webhook verify failed: %v", err)
-			writeError(w, http.StatusBadGateway, "cannot verify payment")
-			return
-		}
-		if remote.Status != "succeeded" {
-			writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
-			return
-		}
+	remote, err := a.fetchYooKassaPayment(yookassaID)
+	if err != nil {
+		log.Printf("yookassa webhook verify failed: %v", err)
+		writeError(w, http.StatusBadGateway, "cannot verify payment")
+		return
+	}
+	if remote.Status != "succeeded" {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		return
 	}
 	internalID := notification.Object.Metadata["internal_id"]
 	if internalID == "" {

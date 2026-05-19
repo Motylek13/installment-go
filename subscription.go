@@ -13,7 +13,7 @@ const (
 )
 
 func subscriptionApplies(user *User) bool {
-	return user != nil && user.Role == "seller"
+	return user != nil && user.Role == "seller" && !isAdmin(user)
 }
 
 func hasActiveSubscription(user *User) bool {
@@ -159,6 +159,10 @@ func (a *App) subscriptionPay(w http.ResponseWriter, r *http.Request, user *User
 		req.Months = 1
 	}
 	if a.subscriptionPayWithYooKassa(w, user, req.Months) {
+		return
+	}
+	if isProduction() {
+		writeError(w, http.StatusServiceUnavailable, "оплата подписки доступна только через ЮKassa")
 		return
 	}
 	amount := subscriptionPriceRub * req.Months

@@ -1,5 +1,83 @@
+const titles = {
+  dashboard: "Дашборд",
+  clients: "Мои клиенты",
+  merchants: "Мой магазин",
+  investors: "Инвесторы",
+  products: "Товары",
+  contracts: "Договоры",
+  payments: "Платежи",
+  notifications: "Уведомления",
+  clientPortal: "Кабинет клиента",
+  excel: "Excel",
+  scoring: "Скоринг",
+  settings: "Настройки",
+};
+
+const PAGE_STORAGE_KEY = "installment_page";
+
+function defaultPageForUser(user) {
+  if (user?.role === "buyer") return "clientPortal";
+  return "dashboard";
+}
+
+function isValidPage(page) {
+  return Boolean(page && titles[page]);
+}
+
+function canAccessPage(page, user = state.user) {
+  if (!isValidPage(page) || !user) return false;
+  if (page === "clientPortal" && user.role !== "buyer") return false;
+  return true;
+}
+
+function persistPage(page) {
+  if (isValidPage(page)) {
+    localStorage.setItem(PAGE_STORAGE_KEY, page);
+  }
+}
+
+function pageFromLocation() {
+  const hash = window.location.hash.replace(/^#\/?/, "").trim();
+  if (isValidPage(hash)) {
+    return hash;
+  }
+  const stored = localStorage.getItem(PAGE_STORAGE_KEY);
+  if (isValidPage(stored)) {
+    return stored;
+  }
+  return "dashboard";
+}
+
+function pageURL(page) {
+  const base = window.location.pathname + window.location.search;
+  return isValidPage(page) ? `${base}#/${page}` : base || "/";
+}
+
+function syncPageToURL(page) {
+  if (!isValidPage(page)) return;
+  const hash = `#/${page}`;
+  const next = pageURL(page);
+  if (window.location.hash !== hash) {
+    history.replaceState(null, "", next);
+  }
+}
+
+function applyPageToDOM(page) {
+  if (!isValidPage(page)) return;
+  const titleEl = document.getElementById("pageTitle");
+  if (titleEl) {
+    titleEl.textContent = titles[page] || "Installment Go";
+  }
+  document.querySelectorAll("#nav button[data-page]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.page === page);
+  });
+  document.querySelectorAll(".page").forEach((section) => {
+    section.classList.toggle("active", section.id === `page-${page}`);
+  });
+}
+
 const state = {
-  page: "dashboard",
+  page: pageFromLocation(),
   token: localStorage.getItem("installment_token") || "",
   user: JSON.parse(localStorage.getItem("installment_user") || "null"),
   sidebarCollapsed: localStorage.getItem("installment_sidebar_collapsed") === "true",
@@ -25,21 +103,7 @@ const state = {
   pendingVerifyEmail: "",
   emailDevCode: "",
   subscription: null,
-};
-
-const titles = {
-  dashboard: "Дашборд",
-  clients: "Мои клиенты",
-  merchants: "Мой магазин",
-  investors: "Инвесторы",
-  products: "Товары",
-  contracts: "Договоры",
-  payments: "Платежи",
-  notifications: "Уведомления",
-  clientPortal: "Кабинет клиента",
-  excel: "Excel",
-  scoring: "Скоринг",
-  settings: "Настройки",
+  contractInvestorRows: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -161,7 +225,7 @@ function pill(status) {
 async function api(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, { credentials: "same-origin", ...options, headers });
   const text = await response.text();
   const data = text ? JSON.parse(text) : null;
   if (!response.ok) {
@@ -181,8 +245,8 @@ function platformReady(user = state.user) {
 }
 
 function applyAuthResponse(response) {
-  if (response?.user && response?.token) {
-    setAuth(response.user, response.token, {
+  if (response?.user) {
+    setAuth(response.user, response.token || state.token || "", {
       platformReady: response.platform_ready,
       needsEmailVerification: response.needs_email_verification,
     });
@@ -201,22 +265,48 @@ function showAuthForm(formId) {
   });
 }
 
+function isAdminUser(user = state.user) {
+  return user?.role === "admin";
+}
+
+function isSellerUser(user = state.user) {
+  return user?.role === "seller";
+}
+
+function fullAccessSubscription() {
+  return {
+    applies: false,
+    active: true,
+    can_create_contract: true,
+    can_use_global_client_search: true,
+    can_manage_catalog: true,
+  };
+}
+
 function subscriptionActive() {
+  if (isAdminUser() || state.user?.role === "buyer") return true;
   if (!state.subscription) return false;
   if (!state.subscription.applies) return true;
   return Boolean(state.subscription.active);
 }
 
 function canCreateContract() {
+  if (isAdminUser()) return true;
   return subscriptionActive() || Boolean(state.subscription?.can_create_contract);
 }
 
 function canUseGlobalClientSearch() {
+  if (isAdminUser()) return true;
   return Boolean(state.subscription?.can_use_global_client_search);
 }
 
 async function refreshSubscription() {
   if (!state.token || !platformReady()) return;
+  if (isAdminUser() || state.user?.role === "buyer") {
+    state.subscription = fullAccessSubscription();
+    renderSubscriptionUI();
+    return;
+  }
   try {
     state.subscription = await api("/api/subscription");
   } catch {
@@ -356,7 +446,7 @@ async function handlePaymentReturn() {
   const checkoutId = params.get("checkout_id");
   const purpose = params.get("purpose");
   if (!checkoutId && params.get("payment") !== "return") return;
-  history.replaceState({}, "", "/");
+  history.replaceState({}, "", pageURL(state.page));
   if (!checkoutId) return;
   try {
     const checkout = await api(`/api/checkout/${checkoutId}`);
@@ -425,9 +515,10 @@ async function checkApi() {
 
 function setAuth(user, token, meta = {}) {
   state.user = user;
-  state.token = token;
+  state.token = token || "";
   localStorage.setItem("installment_user", JSON.stringify(user));
-  localStorage.setItem("installment_token", token);
+  if (token) localStorage.setItem("installment_token", token);
+  else localStorage.removeItem("installment_token");
   if (typeof meta.platformReady === "boolean") {
     state.user.platform_ready = meta.platformReady;
   } else {
@@ -440,22 +531,29 @@ function setAuth(user, token, meta = {}) {
 }
 
 async function refreshSession() {
-  if (!state.token) return null;
   try {
     const response = await api("/api/auth/session");
     applyAuthResponse(response);
     return response;
   } catch {
-    logout();
+    if (state.token || state.user) logout();
     return null;
   }
 }
 
-function logout() {
+async function logout() {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch {
+    /* cookie may already be cleared */
+  }
   localStorage.removeItem("installment_user");
   localStorage.removeItem("installment_token");
   localStorage.removeItem("installment_contract");
+  localStorage.removeItem(PAGE_STORAGE_KEY);
   sessionStorage.removeItem("installment_just_logged_in");
+  state.page = "dashboard";
+  history.replaceState(null, "", window.location.pathname + window.location.search);
   Object.assign(state, {
     token: "",
     user: null,
@@ -477,13 +575,51 @@ function logout() {
   renderShell();
 }
 
+const mobileNavMedia = window.matchMedia("(max-width: 1100px)");
+
+function isMobileViewport() {
+  return mobileNavMedia.matches;
+}
+
+function setMobileNavOpen(open) {
+  const backdrop = $("sidebarBackdrop");
+  if (!isMobileViewport() || document.body.classList.contains("auth-mode")) {
+    document.body.classList.remove("mobile-nav-open");
+    backdrop?.classList.add("hidden");
+    backdrop?.setAttribute("hidden", "");
+    $("mobileMenuBtn")?.setAttribute("aria-expanded", "false");
+    return;
+  }
+  document.body.classList.toggle("mobile-nav-open", open);
+  if (open) {
+    backdrop?.classList.remove("hidden");
+    backdrop?.removeAttribute("hidden");
+  } else {
+    backdrop?.classList.add("hidden");
+    backdrop?.setAttribute("hidden", "");
+  }
+  const menuBtn = $("mobileMenuBtn");
+  menuBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+  menuBtn?.setAttribute("aria-label", open ? "Закрыть меню" : "Открыть меню");
+}
+
+function closeMobileNav() {
+  setMobileNavOpen(false);
+}
+
+function toggleMobileNav() {
+  setMobileNavOpen(!document.body.classList.contains("mobile-nav-open"));
+}
+
 function renderShell() {
   const authenticated = Boolean(state.token && state.user);
   const ready = authenticated && platformReady(state.user);
   document.body.classList.toggle("auth-mode", !authenticated);
-  document.body.classList.toggle("sidebar-collapsed", ready && state.sidebarCollapsed);
+  document.body.classList.toggle("sidebar-collapsed", ready && state.sidebarCollapsed && !isMobileViewport());
   $("toggleSidebarBtn").textContent = state.sidebarCollapsed ? "›" : "‹";
   $("toggleSidebarBtn").setAttribute("aria-label", state.sidebarCollapsed ? "Показать меню" : "Свернуть меню");
+  $("mobileMenuBtn")?.classList.toggle("hidden", !ready);
+  if (!ready) closeMobileNav();
   $("authGate").classList.toggle("hidden", authenticated);
   $("emailGate").classList.toggle("hidden", !authenticated || ready);
   $("appContent").classList.toggle("hidden", !ready);
@@ -494,9 +630,13 @@ function renderShell() {
     : "Гость";
   if (ready) {
     document.querySelector('[data-page="clientPortal"]')?.classList.toggle("hidden", state.user.role !== "buyer");
+    if (!canAccessPage(state.page, state.user)) {
+      state.page = defaultPageForUser(state.user);
+      persistPage(state.page);
+    }
     navigate(state.page);
     renderSubscriptionUI();
-    if (state.user.role === "seller" && !state.subscription) {
+    if ((isSellerUser() || isAdminUser()) && !state.subscription) {
       refreshSubscription().catch(() => {});
     }
   } else if (authenticated) {
@@ -519,7 +659,7 @@ function renderEmailGate() {
   } else {
     eyebrow.textContent = "Подтверждение email";
     title.textContent = "Подтвердите email для работы";
-    text.textContent = "Мы отправим код на указанный адрес. Без подтверждения платформа недоступна. Любой email: mail.ru, yandex.ru, gmail.com и др.";
+    text.textContent = "Мы отправим код на указанный адрес. Без подтверждения платформа недоступна.";
     if (verifyBtn) verifyBtn.textContent = "Подтвердить email";
   }
   if (pending) {
@@ -739,12 +879,12 @@ window.onTelegramAuth = async (user) => {
 
 async function handleOAuthReturn() {
   const params = new URLSearchParams(window.location.search);
-  const token = params.get("auth_token");
+  const oauthSuccess = params.get("oauth") === "success";
   const linkProvider = params.get("link");
   const linkStatus = params.get("status");
   const linkMessage = params.get("message");
   if (linkProvider) {
-    history.replaceState({}, "", "/");
+    history.replaceState({}, "", pageURL(state.page));
     if (linkStatus === "success") {
       await refreshSession();
       navigate("settings");
@@ -758,7 +898,7 @@ async function handleOAuthReturn() {
   if (!token) return;
   state.token = token;
   localStorage.setItem("installment_token", token);
-  history.replaceState({}, "", "/");
+  history.replaceState({}, "", pageURL(state.page));
   const response = await refreshSession();
   if (response?.needs_email_verification) {
     showToast("Вход выполнен. Привяжите Gmail для начала работы.", "warning");
@@ -770,20 +910,24 @@ async function handleOAuthReturn() {
 }
 
 function toggleSidebar() {
+  if (isMobileViewport()) {
+    toggleMobileNav();
+    return;
+  }
   state.sidebarCollapsed = !state.sidebarCollapsed;
   localStorage.setItem("installment_sidebar_collapsed", String(state.sidebarCollapsed));
   renderShell();
 }
 
-function navigate(page) {
+function navigate(page, options = {}) {
+  if (!isValidPage(page)) return;
+  closeMobileNav();
   state.page = page;
-  $("pageTitle").textContent = titles[page] || "Installment Go";
-  document.querySelectorAll("#nav button").forEach((button) => {
-    button.classList.toggle("active", button.dataset.page === page);
-  });
-  document.querySelectorAll(".page").forEach((section) => {
-    section.classList.toggle("active", section.id === `page-${page}`);
-  });
+  persistPage(page);
+  if (!options.skipURL) {
+    syncPageToURL(page);
+  }
+  applyPageToDOM(page);
   if (page === "settings") {
     renderAccountSettings();
   }
@@ -792,7 +936,68 @@ function navigate(page) {
 function showContractForm(show) {
   $("contractCreatePanel").classList.toggle("hidden", !show);
   $("toggleContractFormBtn").classList.toggle("hidden", show);
-  if (show) updateTrialRestrictedUI();
+  if (!show) {
+    resetContractForm();
+    return;
+  }
+  resetContractForm();
+  updateTrialRestrictedUI();
+}
+
+function resetContractForm() {
+  const form = $("contractForm");
+  if (!form) return;
+  form.reset();
+
+  $("contractClient").value = "";
+  $("contractClientSearch").value = "";
+  $("clientFirstName").value = "";
+  $("clientLastName").value = "";
+  $("clientPhone").value = "";
+  $("clientPassport").value = "";
+  $("clientPassportIssuedBy").value = "";
+  $("clientPassportIssueDate").value = "";
+  $("clientAddress").value = "";
+
+  $("contractProduct").value = "";
+  $("contractProductSearch").value = "";
+  $("passportMainPage").value = "";
+  $("passportRegistrationPage").value = "";
+  if ($("passportMainPageName")) $("passportMainPageName").textContent = "Файл не выбран";
+  if ($("passportRegistrationPageName")) $("passportRegistrationPageName").textContent = "Файл не выбран";
+  if ($("passportResult")) {
+    $("passportResult").className = "empty";
+    $("passportResult").textContent = "Загрузите разворот паспорта. Для адреса добавьте страницу с пропиской.";
+  }
+  state.clientSearchResults = [];
+  state.clientSuggestionsExpanded = false;
+  state.contractInvestorRows = [];
+
+  renderClientOptions();
+  renderProductOptions();
+  applySelectedProductTerms();
+  renderContractInvestorRows();
+  updateContractClientPickerUI();
+}
+
+function clearSelectedContractClient() {
+  $("contractClient").value = "";
+  $("contractClientSearch").value = "";
+  $("clientFirstName").value = "";
+  $("clientLastName").value = "";
+  $("clientPhone").value = "";
+  $("clientPassport").value = "";
+  $("clientPassportIssuedBy").value = "";
+  $("clientPassportIssueDate").value = "";
+  $("clientAddress").value = "";
+  state.clientSuggestionsExpanded = false;
+  renderClientOptions();
+  updateContractClientPickerUI();
+}
+
+function updateContractClientPickerUI() {
+  const hasSelected = Boolean($("contractClient")?.value);
+  $("clearContractClientBtn")?.classList.toggle("hidden", !hasSelected);
 }
 
 function closeContractDetail() {
@@ -1152,6 +1357,7 @@ function selectClient(id) {
   $("clientAddress").value = client.address || client.registration_address || "";
   state.clientSuggestionsExpanded = false;
   renderClientOptions();
+  updateContractClientPickerUI();
 }
 
 function renderMerchants() {
@@ -1175,12 +1381,121 @@ function renderMerchants() {
   bindEditButtons();
 }
 
-function renderInvestors() {
-  $("contractInvestor").innerHTML =
-    `<option value="">Без инвестора</option>` +
+function contractInvestorOptions(selectedId) {
+  return (
+    `<option value="">— выберите —</option>` +
     state.investors
-      .map((investor) => `<option value="${investor.id}">${investor.name} · баланс ${money(investor.balance)}</option>`)
-      .join("");
+      .map(
+        (investor) =>
+          `<option value="${investor.id}" ${investor.id === selectedId ? "selected" : ""}>${investor.name} · баланс ${money(investor.balance)}</option>`,
+      )
+      .join("")
+  );
+}
+
+function estimateContractPrincipal() {
+  const product = selectedContractProduct();
+  const adhocPrice = numberOrZero(document.querySelector('[name="adhoc_product_price"]')?.value);
+  const price = product?.price ?? adhocPrice;
+  const down = numberOrZero($("contractDownPayment")?.value);
+  if (!price || down >= price) return 0;
+  return price - down;
+}
+
+function updateContractInvestorTotal() {
+  const totalEl = $("contractInvestorTotal");
+  if (!totalEl) return;
+  const total = (state.contractInvestorRows || []).reduce((sum, row) => sum + numberOrZero(row.amount), 0);
+  const principal = estimateContractPrincipal();
+  const principalHint = principal > 0 ? ` · тело рассрочки до ${money(principal)} ₽` : "";
+  totalEl.textContent = `Сумма инвестиций: ${money(total)} ₽${principalHint}`;
+}
+
+function renderContractInvestorRows() {
+  const wrap = $("contractInvestorRows");
+  if (!wrap) return;
+  if (!state.contractInvestorRows.length) {
+    wrap.innerHTML = `<p class="muted empty-inline">Инвесторы не подключены. Нажмите «Добавить инвестора», чтобы указать источник средств.</p>`;
+    updateContractInvestorTotal();
+    return;
+  }
+  wrap.innerHTML = state.contractInvestorRows
+    .map(
+      (row, idx) => `
+        <div class="investor-row grid three" data-investor-row="${idx}">
+          <label>Инвестор<select data-investor-id="${idx}">${contractInvestorOptions(row.investor_id)}</select></label>
+          <label>Сумма, ₽
+            <input data-investor-amount="${idx}" type="number" step="0.01" min="0" value="${row.amount ?? ""}" placeholder="0" />
+          </label>
+          <label>Доля дохода, %
+            <div class="item-row">
+              <input data-investor-income="${idx}" type="number" step="0.01" min="0" max="100" value="${row.income_percent ?? 100}" title="Процент наценки, который получает инвестор" />
+              <button type="button" class="secondary" data-remove-investor="${idx}" title="Удалить">×</button>
+            </div>
+          </label>
+        </div>
+      `,
+    )
+    .join("");
+  wrap.querySelectorAll("[data-investor-id]").forEach((select) => {
+    select.addEventListener("change", () => {
+      const idx = Number(select.dataset.investorId);
+      state.contractInvestorRows[idx].investor_id = select.value;
+    });
+  });
+  wrap.querySelectorAll("[data-investor-amount]").forEach((input) => {
+    input.addEventListener("input", () => {
+      const idx = Number(input.dataset.investorAmount);
+      state.contractInvestorRows[idx].amount = input.value;
+      updateContractInvestorTotal();
+    });
+  });
+  wrap.querySelectorAll("[data-investor-income]").forEach((input) => {
+    input.addEventListener("input", () => {
+      const idx = Number(input.dataset.investorIncome);
+      state.contractInvestorRows[idx].income_percent = input.value;
+    });
+  });
+  wrap.querySelectorAll("[data-remove-investor]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.contractInvestorRows.splice(Number(button.dataset.removeInvestor), 1);
+      renderContractInvestorRows();
+    });
+  });
+  updateContractInvestorTotal();
+}
+
+function collectContractInvestorAllocations() {
+  return (state.contractInvestorRows || [])
+    .map((row) => ({
+      investor_id: row.investor_id,
+      amount: numberOrZero(row.amount),
+      income_percent: numberOrZero(row.income_percent) || 100,
+    }))
+    .filter((row) => row.investor_id && row.amount > 0);
+}
+
+function formatContractInvestors(contract) {
+  const allocs = contract.investor_allocations || [];
+  if (allocs.length) {
+    return allocs
+      .map((row) => {
+        const investor = state.investors.find((item) => item.id === row.investor_id);
+        const name = investor?.name || shortId(row.investor_id);
+        const incomePct = row.income_percent ?? 100;
+        return `${name} ${money(row.amount)} · доход ${incomePct}%`;
+      })
+      .join(", ");
+  }
+  if (contract.investor_id) {
+    const investor = state.investors.find((item) => item.id === contract.investor_id);
+    return `${investor?.name || shortId(contract.investor_id)} · ${contract.investor_share || 0}% (${money(contract.investor_funded)})`;
+  }
+  return "нет";
+}
+
+function renderInvestors() {
+  renderContractInvestorRows();
   $("investorList").innerHTML =
     state.investors
       .map(
@@ -1291,6 +1606,7 @@ function applySelectedProductTerms() {
     <div>Доступные сроки и наценки: ${terms.map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "не заданы"}</div>
     <span class="muted">Срок, первый взнос и наценку можно изменить перед созданием договора.</span>
   `;
+  updateContractInvestorTotal();
 }
 
 function updateMarkupForSelectedTerm() {
@@ -1379,7 +1695,7 @@ function renderContracts() {
               ${pill(contract.status)}
             </div>
             <div>${money(contract.monthly_payment)} ${contract.currency} / мес.</div>
-            <span class="muted">Всего ${money(contract.total_amount)} · остаток ${money(contract.remaining_amount)} · инвестор ${contract.investor_id ? `${contract.investor_share}%` : "нет"} · срок ${contract.term_months} мес.</span>
+            <span class="muted">Всего ${money(contract.total_amount)} · остаток ${money(contract.remaining_amount)} · инвесторы: ${formatContractInvestors(contract)} · срок ${contract.term_months} мес.</span>
           </button>
         `,
       )
@@ -1629,7 +1945,12 @@ function renderContractDetail() {
     panel.textContent = "Нажмите на договор, чтобы открыть все связанные данные.";
     return;
   }
-  const { contract, client, product, merchant, investor, payments } = state.contractDetail;
+  const { contract, client, product, merchant, investor, investors, payments } = state.contractDetail;
+  const investorRows = (investors?.length ? investors : contract.investor_allocations || []).map((row) => {
+    const name = row.name || state.investors.find((item) => item.id === row.investor_id)?.name || shortId(row.investor_id);
+    const incomePct = row.income_percent ?? 100;
+    return `<li>${name} — ${money(row.amount)} · доход ${incomePct}%</li>`;
+  });
   const existingReview = contractReview(contract.id);
   const clientReviews = (state.clientReviews || []).filter((review) => review.client_id === client?.id);
   badge.textContent = contract.number;
@@ -1660,9 +1981,12 @@ function renderContractDetail() {
         <p>${merchant?.phone || ""} ${merchant?.email || ""}</p>
       </div>
       <div class="item">
-        <div class="item-row"><strong>Инвестор</strong>${investor ? `<button data-edit-investor="${investor.id}" class="secondary">Редактировать</button>` : ""}</div>
-        <p>${investor?.name || "Без инвестора"}</p>
-        <p>Доля: ${contract.investor_share || 0}% · вложено ${money(contract.investor_funded)}</p>
+        <div class="item-row"><strong>Инвесторы</strong>${investor ? `<button data-edit-investor="${investor.id}" class="secondary">Редактировать</button>` : ""}</div>
+        ${
+          investorRows.length
+            ? `<ul class="investor-detail-list">${investorRows.join("")}</ul><p class="muted">Всего вложено ${money(contract.investor_funded)} (${contract.investor_share || 0}% тела) · доля дохода с наценки ${contract.investor_income_percent || 0}%</p>`
+            : `<p>Без инвестора</p>`
+        }
       </div>
     </div>
     <div class="item">
@@ -1839,15 +2163,75 @@ function bindPasswordToggles() {
   });
 }
 
+const PASSPORT_FIELD_LABELS = {
+  first_name: "имя",
+  last_name: "фамилия",
+  passport: "паспорт",
+  address: "адрес",
+};
+
+const PASSPORT_MIN_LONG_SIDE = 1500;
+
 function bindFilePickers() {
   [
     ["passportMainPage", "passportMainPageName"],
     ["passportRegistrationPage", "passportRegistrationPageName"],
   ].forEach(([inputID, labelID]) => {
-    $(inputID).addEventListener("change", () => {
-      $(labelID).textContent = $(inputID).files[0]?.name || "Файл не выбран";
+    $(inputID).addEventListener("change", async () => {
+      const file = $(inputID).files[0];
+      if (!file) {
+        $(labelID).textContent = "Файл не выбран";
+        return;
+      }
+      const warning = await passportImageSizeWarning(file);
+      $(labelID).textContent = warning ? `${file.name} — ${warning}` : file.name;
     });
   });
+}
+
+function passportImageSizeWarning(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const longSide = Math.max(img.naturalWidth, img.naturalHeight);
+      if (longSide < PASSPORT_MIN_LONG_SIDE) {
+        resolve(`мало пикселей (${longSide}), лучше от ${PASSPORT_MIN_LONG_SIDE}`);
+      } else {
+        resolve("");
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve("");
+    };
+    img.src = url;
+  });
+}
+
+function formatPassportMissingFields(fields) {
+  return (fields || []).map((key) => PASSPORT_FIELD_LABELS[key] || key).join(", ");
+}
+
+function applyPassportExtracted(extracted) {
+  fillFromExtract("clientFirstName", extracted.first_name);
+  fillFromExtract("clientLastName", extracted.last_name);
+  fillFromExtract("clientPassport", extracted.passport);
+  fillFromExtract("clientPassportIssuedBy", extracted.passport_issued_by);
+  fillFromExtract("clientPassportIssueDate", extracted.passport_issue_date);
+  fillFromExtract("clientAddress", extracted.address || extracted.registration_address);
+}
+
+function countPassportFilled(extracted) {
+  return [
+    extracted?.last_name,
+    extracted?.first_name,
+    extracted?.passport,
+    extracted?.passport_issued_by,
+    extracted?.passport_issue_date,
+    extracted?.address || extracted?.registration_address,
+  ].filter(Boolean).length;
 }
 
 function bindForms() {
@@ -2117,8 +2501,7 @@ function bindForms() {
           adhoc_product_name: data.adhoc_product_name,
           adhoc_product_price: numberOrZero(data.adhoc_product_price),
           adhoc_markup_percent: numberOrZero(data.interest_rate),
-          investor_id: data.investor_id,
-          investor_share: numberOrZero(data.investor_share),
+          investor_allocations: collectContractInvestorAllocations(),
           term_months: numberOrZero(data.term_months),
           down_payment: numberOrZero(data.down_payment),
           interest_rate: numberOrZero(data.interest_rate),
@@ -2284,13 +2667,27 @@ $("refreshBtn").addEventListener("click", () => refreshAll().then(() => showToas
 $("loadNotificationsBtn").addEventListener("click", () => refreshAll().then(() => showToast("Уведомления обновлены", "success")).catch((error) => showToast(error.message, "danger")));
 $("extractPassportBtn").addEventListener("click", extractPassport);
 $("exportExcelBtn").addEventListener("click", exportExcel);
-$("contractProduct").addEventListener("change", applySelectedProductTerms);
+$("contractProduct").addEventListener("change", () => {
+  applySelectedProductTerms();
+  updateContractInvestorTotal();
+});
 $("contractTermMonths").addEventListener("change", updateMarkupForSelectedTerm);
+$("contractDownPayment")?.addEventListener("input", updateContractInvestorTotal);
+document.querySelector('[name="adhoc_product_price"]')?.addEventListener("input", updateContractInvestorTotal);
+$("addContractInvestorRow")?.addEventListener("click", () => {
+  state.contractInvestorRows.push({ investor_id: "", amount: "", income_percent: 100 });
+  renderContractInvestorRows();
+});
 $("contractClientSearch").addEventListener("input", () => {
+  if ($("contractClient")?.value) {
+    $("contractClient").value = "";
+    updateContractClientPickerUI();
+  }
   state.clientSuggestionsExpanded = false;
   clearTimeout(searchClientsForContract.timer);
   searchClientsForContract.timer = setTimeout(searchClientsForContract, 250);
 });
+$("clearContractClientBtn")?.addEventListener("click", clearSelectedContractClient);
 $("contractProductSearch").addEventListener("input", () => {
   $("contractProduct").value = "";
   renderProductOptions();
@@ -2300,6 +2697,14 @@ $("toggleContractFormBtn").addEventListener("click", () => showContractForm(true
 $("closeContractFormBtn").addEventListener("click", () => showContractForm(false));
 $("closeContractDetailBtn").addEventListener("click", closeContractDetail);
 $("toggleSidebarBtn").addEventListener("click", toggleSidebar);
+$("mobileMenuBtn")?.addEventListener("click", toggleMobileNav);
+$("sidebarBackdrop")?.addEventListener("click", closeMobileNav);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeMobileNav();
+});
+mobileNavMedia.addEventListener("change", () => {
+  if (!isMobileViewport()) closeMobileNav();
+});
 $("toggleContractFiltersBtn").addEventListener("click", () => {
   state.contractFiltersOpen = !state.contractFiltersOpen;
   $("contractFilters").classList.toggle("hidden", !state.contractFiltersOpen);
@@ -2334,35 +2739,66 @@ async function exportExcel() {
 async function extractPassport() {
   const main = $("passportMainPage").files[0];
   const registration = $("passportRegistrationPage").files[0];
-  if (!main || !registration) {
-    showToast("Нужно загрузить первую страницу и прописку", "danger");
+  if (!main) {
+    showToast("Загрузите разворот паспорта (фото и данные)", "danger");
     return;
+  }
+  if (!registration) {
+    showToast("Для адреса лучше добавить страницу с пропиской", "warning");
+  }
+  const mainWarn = await passportImageSizeWarning(main);
+  if (mainWarn) {
+    showToast(`Разворот: ${mainWarn}`, "warning");
+  }
+  if (registration) {
+    const regWarn = await passportImageSizeWarning(registration);
+    if (regWarn) {
+      showToast(`Прописка: ${regWarn}`, "warning");
+    }
   }
   const body = new FormData();
   body.append("main_page", main);
-  body.append("registration_page", registration);
-  const response = await fetch("/api/passport/extract", {
-    method: "POST",
-    headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
-    body,
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    showToast(data.error || "Не удалось распознать паспорт", "danger");
-    return;
+  if (registration) {
+    body.append("registration_page", registration);
   }
-  const extracted = data.extracted || {};
-  fillIfEmpty("clientFirstName", extracted.first_name);
-  fillIfEmpty("clientLastName", extracted.last_name);
-  fillIfEmpty("clientPassport", extracted.passport);
-  fillIfEmpty("clientPassportIssuedBy", extracted.passport_issued_by);
-  fillIfEmpty("clientPassportIssueDate", extracted.passport_issue_date);
-  fillIfEmpty("clientAddress", extracted.address || extracted.registration_address);
-  $("passportResult").className = data.missing_fields?.length ? "empty" : "item";
-  $("passportResult").innerHTML = data.missing_fields?.length
-    ? `Фото сохранены. Не удалось заполнить: <b>${data.missing_fields.join(", ")}</b>. Заполните эти поля вручную.`
-    : "Фото сохранены, основные данные заполнены автоматически.";
-  showToast("Паспорт обработан", "success");
+  $("passportResult").className = "empty";
+  $("passportResult").textContent = "Распознаём паспорт…";
+  try {
+    const response = await fetch("/api/passport/extract", {
+      method: "POST",
+      headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+      body,
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      if (handleSubscriptionError({ message: data.message, code: data.error, status: response.status })) return;
+      showToast(data.message || data.error || "Не удалось распознать паспорт", "danger");
+      $("passportResult").textContent = data.message || data.error || "Ошибка распознавания";
+      return;
+    }
+    const extracted = data.extracted || {};
+    applyPassportExtracted(extracted);
+    const filled = countPassportFilled(extracted);
+    const missing = formatPassportMissingFields(data.missing_fields);
+    const hints = (data.hints || []).join(" ");
+    const docType = data.doc_type ? ` Тип документа: ${data.doc_type}.` : "";
+    $("passportResult").className = "item";
+    if (missing) {
+      $("passportResult").innerHTML = `Заполнено полей: ${filled}. Уточните вручную: <b>${missing}</b>.${hints ? ` ${hints}` : ""}${docType}`;
+    } else {
+      $("passportResult").textContent = `Данные заполнены (${filled} полей). Проверьте и сохраните.${hints ? ` ${hints}` : ""}${docType}`;
+    }
+    showToast(filled ? "Паспорт распознан" : "Мало данных — проверьте качество фото", filled ? "success" : "warning");
+  } catch (error) {
+    showToast(`Ошибка: ${error.message}`, "danger");
+    $("passportResult").textContent = error.message;
+  }
+}
+
+function fillFromExtract(id, value) {
+  if (value && $(id)) {
+    $(id).value = value;
+  }
 }
 
 function fillIfEmpty(id, value) {
@@ -2393,6 +2829,15 @@ function bindTrialNotifications() {
   document.addEventListener("click", () => toggleTrialNotificationPanel(false));
 }
 
+window.addEventListener("hashchange", () => {
+  const page = pageFromLocation();
+  if (!isValidPage(page) || page === state.page) return;
+  if (state.token && state.user && platformReady(state.user) && !canAccessPage(page, state.user)) {
+    return;
+  }
+  navigate(page, { skipURL: true });
+});
+
 bindNavigation();
 bindAuthTabs();
 bindPasswordToggles();
@@ -2400,6 +2845,7 @@ bindFilePickers();
 bindForms();
 bindTrialNotifications();
 mountGlobalOverlays();
+applyPageToDOM(state.page);
 checkApi();
 loadAuthProviders();
 renderShell();

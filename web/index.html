@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Installment Go</title>
-    <link rel="stylesheet" href="/styles.css?v=7" />
+    <link rel="stylesheet" href="/styles.css?v=25" />
   </head>
   <body>
     <div class="shell">
@@ -37,15 +37,24 @@
         </div>
       </aside>
 
+      <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
       <main class="main">
         <header class="topbar">
-          <div>
-            <p class="eyebrow">MVP Backoffice</p>
-            <h1 id="pageTitle">Дашборд</h1>
+          <div class="topbar-leading">
+            <button id="mobileMenuBtn" class="mobile-menu-btn hidden" type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="nav">
+              <span class="mobile-menu-icon" aria-hidden="true"></span>
+            </button>
+            <div>
+              <p class="eyebrow">MVP Backoffice</p>
+              <h1 id="pageTitle">Дашборд</h1>
+            </div>
           </div>
           <div class="account">
+            <div id="accountInfo" class="account-info">Гость</div>
+            <div class="account-toolbar">
             <div id="trialNotificationWrap" class="topbar-notify-wrap hidden">
-              <button id="trialNotificationBtn" class="notification-bell" type="button" aria-label="Уведомления" title="Уведомления">
+              <button id="trialNotificationBtn" class="topbar-icon-btn notification-bell" type="button" aria-label="Уведомления" title="Уведомления">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 22a2.2 2.2 0 0 0 2.15-1.75H9.85A2.2 2.2 0 0 0 12 22Zm6.3-5.5V11a6.3 6.3 0 0 0-5.15-6.18V4a1.15 1.15 0 1 0-2.3 0v.82A6.3 6.3 0 0 0 5.7 11v5.5L4 18.5h16l-1.7-1.5Z" fill="currentColor"/>
                 </svg>
@@ -61,9 +70,17 @@
                 <button type="button" id="trialNotificationPayBtn" class="secondary subscription-pay-btn">Оформить тариф</button>
               </div>
             </div>
-            <div id="accountInfo" class="account-info">Гость</div>
-            <button id="refreshBtn" class="secondary">Обновить</button>
-            <button id="logoutBtn" class="danger hidden">Выйти</button>
+            <button id="refreshBtn" class="topbar-icon-btn secondary hidden" type="button" aria-label="Обновить данные" title="Обновить">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8Zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3Z" fill="currentColor"/>
+              </svg>
+            </button>
+            <button id="logoutBtn" class="topbar-icon-btn danger hidden" type="button" aria-label="Выйти" title="Выйти">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M17 7l-1.41-1.41L12 9.17V3h-2v6.17L8.41 5.59 7 7l5 5-5 5 1.41 1.41L10 14.83V21h2v-6.17l2.59 2.58L17 17l-5-5 5-5ZM5 5h4V3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h4v-2H5V5Z" fill="currentColor"/>
+              </svg>
+            </button>
+            </div>
           </div>
         </header>
 
@@ -82,10 +99,10 @@
               <button data-auth-tab="register">Регистрация</button>
             </div>
             <form id="loginForm" class="form">
-              <label>Email<input name="email" type="email" value="buyer@example.com" required /></label>
+              <label>Email<input name="email" type="email" autocomplete="email" required /></label>
               <label>Пароль
                 <span class="password-field">
-                  <input name="password" type="password" value="secret" required />
+                  <input name="password" type="password" autocomplete="current-password" required />
                   <button type="button" class="password-toggle" data-toggle-password>Показать</button>
                 </span>
               </label>
@@ -112,18 +129,17 @@
             </form>
             <form id="registerForm" class="form hidden">
               <label>Email<input name="email" type="email" placeholder="you@mail.ru" autocomplete="email" required /></label>
-              <p class="muted">Любой email: mail.ru, yandex.ru, gmail.com и др. Адреса @example.com — только для демо.</p>
               <label>Пароль
                 <span class="password-field">
-                  <input name="password" type="password" value="secret" required />
+                  <input name="password" type="password" autocomplete="new-password" required />
                   <button type="button" class="password-toggle" data-toggle-password>Показать</button>
                 </span>
               </label>
               <div class="grid two">
-                <label>Имя<input name="first_name" value="Ivan" required /></label>
-                <label>Фамилия<input name="last_name" value="Seller" required /></label>
+                <label>Имя<input name="first_name" autocomplete="given-name" required /></label>
+                <label>Фамилия<input name="last_name" autocomplete="family-name" required /></label>
               </div>
-              <label>Название магазина<input name="store_name" value="Мой магазин" required /></label>
+              <label>Название магазина<input name="store_name" required /></label>
               <label>Телефон<input name="phone" placeholder="+7..." /></label>
               <button>Создать аккаунт продавца</button>
             </form>
@@ -144,7 +160,6 @@
             <h2 id="emailGateTitle">Подтвердите email для работы</h2>
             <p id="emailGateText">
               Мы отправим код на указанный адрес. Без подтверждения платформа недоступна.
-              Любой email: mail.ru, yandex.ru, gmail.com и др.
             </p>
           </div>
           <div class="panel">
@@ -304,29 +319,42 @@
               </div>
                 <form id="contractForm" class="form">
                   <p id="contractTrialHint" class="muted hidden"></p>
-                  <label>Поиск клиента<input id="contractClientSearch" placeholder="Имя, телефон, паспорт, email" /></label>
-                  <input type="hidden" name="client_id" id="contractClient" />
-                  <div id="clientSuggestions" class="suggestions empty">Начните вводить клиента или заполните нового ниже.</div>
+                  <div class="client-picker">
+                    <label>Поиск клиента</label>
+                    <div class="item-row client-picker-row">
+                      <input id="contractClientSearch" placeholder="Имя, телефон, паспорт, email" />
+                      <button type="button" id="clearContractClientBtn" class="secondary hidden">Убрать</button>
+                    </div>
+                    <input type="hidden" name="client_id" id="contractClient" />
+                    <div id="clientSuggestions" class="suggestions empty">Начните вводить клиента или заполните нового ниже.</div>
+                  </div>
                   <div class="passport-box">
                     <h3>Заполнить по паспорту РФ</h3>
+                    <ul class="passport-tips muted">
+                      <li>Разворот с фото и данными — обязательно.</li>
+                      <li>Страница с пропиской — для адреса (рекомендуется).</li>
+                      <li>Фото ровное, без бликов, весь разворот в кадре, от 1500 px по длинной стороне.</li>
+                    </ul>
                     <div class="grid two">
-                      <label>Первая страница паспорта
+                      <label>Разворот (фото + данные)
                         <span class="file-picker">
-                          <input id="passportMainPage" type="file" accept="image/*" />
+                          <input id="passportMainPage" type="file" accept="image/*" capture="environment" />
                           <span class="file-button">Выбрать фото</span>
                           <span class="file-name" id="passportMainPageName">Файл не выбран</span>
                         </span>
                       </label>
                       <label>Страница с пропиской
                         <span class="file-picker">
-                          <input id="passportRegistrationPage" type="file" accept="image/*" />
+                          <input id="passportRegistrationPage" type="file" accept="image/*" capture="environment" />
                           <span class="file-button">Выбрать фото</span>
                           <span class="file-name" id="passportRegistrationPageName">Файл не выбран</span>
                         </span>
                       </label>
                     </div>
+                    <p class="muted passport-ocr-note">Распознавание: RussianDocsOCR (локально на сервере).</p>
                     <button id="extractPassportBtn" type="button" class="secondary">Распознать и заполнить</button>
-                    <div id="passportResult" class="empty">Загрузите две фотографии, чтобы попробовать автозаполнение.</div>
+                    <div id="passportResult" class="empty">Загрузите разворот паспорта. Для адреса добавьте страницу с пропиской.</div>
+                    
                   </div>
                   <div class="grid two">
                     <label>Имя нового клиента<input name="client_first_name" id="clientFirstName" placeholder="если клиента нет в базе" /></label>
@@ -349,9 +377,14 @@
                     <label>Разовый товар<input name="adhoc_product_name" placeholder="если товара нет в базе" /></label>
                     <label>Цена разового товара, ₽<input name="adhoc_product_price" type="number" step="0.01" /></label>
                   </div>
-                  <div class="grid two">
-                    <label>Инвестор<select name="investor_id" id="contractInvestor"></select></label>
-                    <label>Доля инвестора, %<input name="investor_share" type="number" step="0.01" value="100" /></label>
+                  <div class="investor-allocations">
+                    <div class="panel-head">
+                      <strong>Инвесторы в договоре</strong>
+                      <button type="button" id="addContractInvestorRow" class="secondary">+ Добавить инвестора</button>
+                    </div>
+                    <p class="muted">Укажите инвестора, сумму его денег и долю дохода с наценки (%). Сумма вложений не больше тела рассрочки.</p>
+                    <div id="contractInvestorRows" class="investor-rows"></div>
+                    <p id="contractInvestorTotal" class="muted">Сумма инвестиций: 0 ₽</p>
                   </div>
                   <div class="grid two">
                     <label>Срок, месяцев<input name="term_months" id="contractTermMonths" type="number" value="6" required /></label>
@@ -367,7 +400,7 @@
             </div>
 
             <div class="contracts-workspace">
-              <div class="panel">
+              <div class="panel contracts-list-panel">
                 <div class="panel-head">
                   <h2>Список договоров</h2>
                   <button id="toggleContractFiltersBtn" class="secondary" type="button">Фильтры</button>
@@ -602,6 +635,24 @@
         <p class="muted">Доступно до 3 договоров и ручной ввод клиента. Полный доступ — 500 ₽/мес.</p>
       </div>
     </div>
-    <script src="/app.js?v=7"></script>
+    <script>
+      (function () {
+        var valid = {
+          dashboard: 1, clients: 1, merchants: 1, investors: 1, products: 1,
+          contracts: 1, payments: 1, notifications: 1, clientPortal: 1,
+          excel: 1, scoring: 1, settings: 1
+        };
+        var hash = (location.hash || "").replace(/^#\/?/, "").trim();
+        var stored = localStorage.getItem("installment_page");
+        var page = valid[hash] ? hash : (valid[stored] ? stored : "dashboard");
+        document.querySelectorAll(".page").forEach(function (section) {
+          section.classList.toggle("active", section.id === "page-" + page);
+        });
+        document.querySelectorAll("#nav button[data-page]").forEach(function (button) {
+          button.classList.toggle("active", button.dataset.page === page);
+        });
+      })();
+    </script>
+    <script src="/app.js?v=25"></script>
   </body>
 </html>

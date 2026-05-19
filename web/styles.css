@@ -303,16 +303,50 @@ body.sidebar-collapsed .sidebar-footer {
 
 .topbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 14px 20px;
+  flex-wrap: nowrap;
+  gap: 12px 16px;
   margin-bottom: 22px;
 }
 
-.topbar > div:first-child {
-  min-width: min(100%, 280px);
+.topbar-leading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
   flex: 1 1 auto;
+}
+
+.topbar-leading > div {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mobile-menu-btn {
+  display: none;
+  flex-shrink: 0;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  color: #344054;
+  padding: 0;
+}
+
+.mobile-menu-icon {
+  display: block;
+  width: 20px;
+  height: 2px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 -7px 0 currentColor, 0 7px 0 currentColor;
+}
+
+.sidebar-backdrop {
+  display: none;
 }
 
 .eyebrow {
@@ -345,17 +379,61 @@ h2 {
 .account {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   gap: 10px;
-  max-width: 100%;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  max-width: min(100%, 420px);
+}
+
+.account-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.topbar-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  color: #344054;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.topbar-icon-btn svg {
+  width: 22px;
+  height: 22px;
+}
+
+.topbar-icon-btn:hover {
+  transform: translateY(-1px);
+}
+
+.topbar-icon-btn.secondary {
+  background: var(--primary-weak);
+  color: var(--primary);
+  border-color: transparent;
+}
+
+.topbar-icon-btn.danger {
+  background: #ffe9e6;
+  color: var(--danger);
+  border-color: transparent;
 }
 
 .account-info {
   min-width: 0;
-  max-width: 100%;
-  flex: 1 1 160px;
+  max-width: 220px;
+  flex: 0 1 auto;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: #fff;
@@ -493,26 +571,10 @@ h2 {
 
 .notification-bell {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fff;
-  color: #344054;
-  cursor: pointer;
-  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
-}
-
-.notification-bell svg {
-  width: 22px;
-  height: 22px;
 }
 
 .notification-bell:hover,
 .notification-bell[aria-expanded="true"] {
-  transform: translateY(-1px);
   border-color: #f0b429;
   box-shadow: 0 8px 20px rgba(240, 180, 41, 0.16);
 }
@@ -632,6 +694,16 @@ h2 {
 
 .two {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 900px) {
+  .investor-row.three {
+    grid-template-columns: 1fr;
+  }
 }
 
 .panel {
@@ -773,6 +845,42 @@ textarea {
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   gap: 18px;
   align-items: start;
+}
+
+.contracts-list-panel {
+  display: grid;
+  gap: 16px;
+}
+
+.contracts-list-panel .panel-head {
+  margin: 0;
+  gap: 12px;
+}
+
+.contracts-list-panel .panel-head h2 {
+  margin-bottom: 0;
+}
+
+.contracts-list-panel > label {
+  margin: 0;
+}
+
+.contracts-list-panel .filters {
+  margin: 0;
+}
+
+.contracts-list-panel .list {
+  margin-top: 2px;
+  max-height: clamp(260px, 52vh, 560px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 4px;
+}
+
+.contracts-list-panel .empty {
+  padding: 22px 16px;
 }
 
 .contract-side-panel {
@@ -1122,6 +1230,22 @@ th {
   font-size: 16px;
 }
 
+.passport-tips {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.passport-tips li + li {
+  margin-top: 4px;
+}
+
+.passport-ocr-note {
+  margin: 0;
+  font-size: 13px;
+}
+
 .suggestions {
   display: grid;
   gap: 8px;
@@ -1245,12 +1369,86 @@ th {
     grid-template-columns: 1fr;
   }
 
+  .mobile-menu-btn {
+    display: grid;
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    border: 0;
+    background: rgba(16, 24, 40, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+
+  .sidebar-backdrop:not(.hidden) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  body.mobile-nav-open {
+    overflow: hidden;
+  }
+
   .sidebar {
-    z-index: 10;
-    height: auto;
-    min-height: 0;
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 210;
+    width: min(300px, 88vw);
+    height: 100dvh;
+    max-height: 100dvh;
     padding: 18px var(--page-pad-sm);
     padding-top: max(18px, env(safe-area-inset-top, 0px));
+    padding-bottom: max(18px, env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
+  }
+
+  body.mobile-nav-open .sidebar {
+    transform: translateX(0);
+    box-shadow: 12px 0 40px rgba(16, 24, 40, 0.35);
+  }
+
+  body.sidebar-collapsed .sidebar {
+    width: min(300px, 88vw);
+    align-items: stretch;
+    padding: 18px var(--page-pad-sm);
+  }
+
+  body.sidebar-collapsed .brand span,
+  body.sidebar-collapsed .brand strong,
+  body.sidebar-collapsed .sidebar-footer small {
+    display: block;
+  }
+
+  body.sidebar-collapsed .brand strong {
+    display: inline;
+  }
+
+  body.sidebar-collapsed .nav button {
+    display: flex;
+    width: 100%;
+    height: auto;
+    margin: 0;
+    padding: 10px 12px;
+    font-size: 14px;
+    border-radius: 12px;
+  }
+
+  body.sidebar-collapsed .nav button::before {
+    display: none;
+  }
+
+  .sidebar-toggle {
+    display: none;
   }
 
   .brand-mark {
@@ -1264,16 +1462,19 @@ th {
   }
 
   .nav {
-    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    grid-template-columns: 1fr;
+    gap: 6px;
   }
 
   .nav button {
-    padding: 10px 12px;
-    font-size: 13px;
+    padding: 12px 14px;
+    font-size: 14px;
   }
 
   .main {
     --page-pad: var(--page-pad-sm);
+    width: 100%;
+    min-width: 0;
   }
 
   .metrics {
@@ -1349,8 +1550,7 @@ th {
 }
 
 @media (max-width: 680px) {
-  .main,
-  .sidebar {
+  .main {
     padding: var(--page-pad-sm);
     padding-left: max(var(--page-pad-sm), env(safe-area-inset-left, 0px));
     padding-right: max(var(--page-pad-sm), env(safe-area-inset-right, 0px));
@@ -1361,24 +1561,36 @@ th {
     border-radius: 18px;
   }
 
-  .topbar,
-  .account {
-    align-items: stretch;
-    flex-direction: column;
+  .topbar {
+    gap: 10px;
+  }
+
+  .topbar-leading > div h1 {
+    font-size: clamp(18px, 5vw, 24px);
   }
 
   .account {
-    justify-content: stretch;
-    width: 100%;
+    max-width: none;
   }
 
   .account-info {
-    white-space: normal;
-    flex: 1 1 100%;
+    display: none;
   }
 
-  .nav {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .account-toolbar {
+    gap: 6px;
+  }
+
+  .topbar-icon-btn {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    border-radius: 12px;
+  }
+
+  .topbar-icon-btn svg {
+    width: 20px;
+    height: 20px;
   }
 
   .metrics {
@@ -1392,6 +1604,15 @@ th {
   .panel-head {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .contracts-list-panel {
+    gap: 14px;
+    padding: 18px;
+  }
+
+  .contracts-list-panel .panel-head .secondary {
+    width: 100%;
   }
 
   .chart-row {
@@ -1485,4 +1706,64 @@ th {
   button.link {
     min-height: 0;
   }
+}
+
+.client-picker {
+  margin-bottom: 4px;
+}
+
+.client-picker-row {
+  align-items: stretch;
+  gap: 10px;
+}
+
+.client-picker-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.client-picker-row button.secondary {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.investor-allocations {
+  margin: 12px 0 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.03));
+}
+
+.investor-allocations .panel-head {
+  margin-bottom: 8px;
+}
+
+.investor-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.investor-row .item-row {
+  gap: 8px;
+}
+
+.investor-row .item-row input {
+  flex: 1;
+}
+
+.investor-row button.secondary {
+  min-width: 44px;
+  padding-inline: 12px;
+}
+
+.investor-detail-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.empty-inline {
+  margin: 8px 0 0;
 }
