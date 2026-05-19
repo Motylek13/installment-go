@@ -322,7 +322,7 @@ function canUseGlobalClientSearch() {
 }
 
 async function refreshSubscription() {
-  if (!state.token || !platformReady()) return;
+  if (!state.user || !platformReady()) return;
   if (isAdminUser() || state.user?.role === "buyer") {
     state.subscription = fullAccessSubscription();
     renderSubscriptionUI();
@@ -633,7 +633,7 @@ function toggleMobileNav() {
 }
 
 function renderShell() {
-  const authenticated = Boolean(state.token && state.user);
+  const authenticated = Boolean(state.user);
   const ready = authenticated && platformReady(state.user);
   document.body.classList.toggle("auth-mode", !authenticated);
   document.body.classList.toggle("sidebar-collapsed", ready && state.sidebarCollapsed && !isMobileViewport());
@@ -946,9 +946,7 @@ async function handleOAuthReturn() {
     showToast(linkMessage || `Не удалось привязать ${linkProvider}`, "danger");
     return;
   }
-  if (!token) return;
-  state.token = token;
-  localStorage.setItem("installment_token", token);
+  if (!oauthSuccess) return;
   history.replaceState({}, "", pageURL(state.page));
   const response = await refreshSession();
   if (response?.needs_email_verification) {
@@ -1069,7 +1067,7 @@ async function refreshAdminData() {
 }
 
 async function refreshAll() {
-  if (!state.token || !platformReady()) return;
+  if (!state.user || !platformReady()) return;
   if (isAdminUser()) {
     try {
       await refreshAdminData();
