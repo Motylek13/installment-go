@@ -46,6 +46,10 @@ Then open:
 http://localhost:8080/
 ```
 
+### Продакшен-домен (www.nomadus.ru)
+
+Публичный URL задаётся **`APP_BASE_URL`** (см. `.env.example`). Для вывода сайта на **https://www.nomadus.ru** — DNS на IP VPS, HTTPS reverse proxy (например Caddy) и обновление `.env` на сервере; пошагово: [docs/DEPLOY_WWW_NOMADUS_RU.md](docs/DEPLOY_WWW_NOMADUS_RU.md), пример Caddy: [deploy/Caddyfile.nomadus.ru](deploy/Caddyfile.nomadus.ru).
+
 Local without PostgreSQL:
 
 ```bash

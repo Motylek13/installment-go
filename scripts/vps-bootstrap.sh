@@ -42,6 +42,7 @@ AUTH_DEV_MODE=true
 EOF
   chmod 600 .env
   echo "Создан .env (без SMTP). Добавьте SMTP и смените APP_ENV=production когда будет домен."
+  echo "Для продакшена на www.nomadus.ru см. docs/DEPLOY_WWW_NOMADUS_RU.md (в т.ч. APP_BASE_URL=https://www.nomadus.ru)."
 fi
 
 docker compose up -d --build

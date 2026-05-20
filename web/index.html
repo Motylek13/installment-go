@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Installment Go</title>
-    <link rel="stylesheet" href="/styles.css?v=29" />
+    <link rel="stylesheet" href="/styles.css?v=30" />
   </head>
   <body>
     <div class="shell">
@@ -236,10 +236,11 @@
               <div class="panel">
                 <h2>Новый инвестор</h2>
                 <form id="investorForm" class="form">
-                  <label>Имя / фонд<input name="name" value="Investor One" required /></label>
-                  <label>Email<input name="email" type="email" value="investor@example.com" /></label>
-                  <label>Телефон<input name="phone" /></label>
-                  <label>Баланс для вложений<input name="balance" type="number" step="0.01" value="10000" /></label>
+                  <label>Имя / фонд<input name="name" required placeholder="Например: Фонд Альфа" /></label>
+                  <label>Email<input name="email" type="email" placeholder="investor@company.ru" /></label>
+                  <label>Телефон<input name="phone" placeholder="+7..." /></label>
+                  <label>Баланс для вложений, ₽<input name="balance" type="number" step="0.01" min="0" placeholder="100 000" /></label>
+                  <p class="muted">Не используйте демо-email (@example.com) и имя «Investor One» — такие записи скрываются из списка.</p>
                   <button>Создать инвестора</button>
                 </form>
               </div>
@@ -259,8 +260,8 @@
                   <label>Название<input name="name" value="Laptop" required /></label>
                   <label>Описание<textarea name="description"></textarea></label>
                   <div class="grid two">
-                    <label>Цена, ₽<input name="price" type="number" step="0.01" value="120000" required /></label>
-                    <label>Мин. взнос, ₽<input name="min_down_payment" type="number" step="0.01" value="10000" /></label>
+                    <label>Цена, ₽<input name="price" type="number" step="0.01" placeholder="120 000" required /></label>
+                    <label>Мин. взнос, ₽<input name="min_down_payment" type="number" step="0.01" placeholder="10 000" /></label>
                   </div>
                   <div class="grid two">
                     <label>Мин. месяцев<input name="min_installment_period" type="number" value="3" /></label>
@@ -366,11 +367,11 @@
                   </div>
                   <div class="grid two">
                     <label>Срок, месяцев<input name="term_months" id="contractTermMonths" type="number" value="6" required /></label>
-                    <label>Первый взнос, ₽<input name="down_payment" id="contractDownPayment" type="number" step="0.01" value="20000" /></label>
+                    <label>Первый взнос, ₽<input name="down_payment" id="contractDownPayment" type="number" step="0.01" placeholder="20 000" /></label>
                   </div>
                   <div class="grid two">
                     <label>Наценка, %<input name="interest_rate" id="contractInterestRate" type="number" step="0.01" value="18" /></label>
-                    <label>Кредитный лимит, ₽<input name="credit_limit" type="number" step="0.01" value="500000" /></label>
+                    <label>Кредитный лимит, ₽<input name="credit_limit" type="number" step="0.01" placeholder="500 000" /></label>
                   </div>
                   <label>Заметка<textarea name="notes"></textarea></label>
                   <button>Создать договор</button>
@@ -395,7 +396,7 @@
                     </select>
                   </label>
                   <label>Мин. остаток<input id="contractMinRemaining" type="number" step="0.01" placeholder="0" /></label>
-                  <label>Макс. остаток<input id="contractMaxRemaining" type="number" step="0.01" placeholder="500000" /></label>
+                  <label>Макс. остаток, ₽<input id="contractMaxRemaining" type="number" step="0.01" placeholder="500 000" /></label>
                 </div>
                 <div id="contractList" class="list"></div>
               </div>
@@ -485,7 +486,7 @@
                 <form id="scoringForm" class="form">
                   <label>Клиент<select name="client_id" id="scoringClient"></select></label>
                   <label>Запрошенная сумма<input name="requested_amount" type="number" step="0.01" value="1000" /></label>
-                  <label>Кредитный лимит<input name="credit_limit" type="number" step="0.01" value="5000" /></label>
+                  <label>Кредитный лимит, ₽<input name="credit_limit" type="number" step="0.01" placeholder="5 000" /></label>
                   <button>Проверить</button>
                 </form>
               </div>
@@ -539,6 +540,25 @@
                 <div id="accountSettings" class="list"></div>
                 <div id="linkedAccounts" class="linked-accounts"></div>
               </div>
+              <div class="panel" id="yookassaSettingsPanel">
+                <h2>ЮKassa — оплата рассрочки</h2>
+                <p class="muted">Клиенты смогут оплачивать взносы по договорам онлайн. Укажите ключи из личного кабинета ЮKassa.</p>
+                <form id="yookassaSettingsForm" class="form">
+                  <label class="checkbox-row">
+                    <input type="checkbox" name="installments_enabled" />
+                    Принимать оплату взносов через ЮKassa
+                  </label>
+                  <label>Shop ID<input name="shop_id" autocomplete="off" placeholder="123456" /></label>
+                  <label>Секретный ключ
+                    <span class="password-field">
+                      <input name="secret_key" type="password" autocomplete="new-password" placeholder="оставьте пустым, чтобы не менять" />
+                      <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                    </span>
+                  </label>
+                  <p id="yookassaSettingsHint" class="muted"></p>
+                  <button type="submit">Сохранить настройки ЮKassa</button>
+                </form>
+              </div>
               <div class="panel">
                 <h2>Смена пароля</h2>
                 <form id="changePasswordForm" class="form">
@@ -570,13 +590,23 @@
           <h2>Редактировать инвестора</h2>
           <button id="closeInvestorModalBtn" class="secondary" type="button">Закрыть</button>
         </div>
+        <div id="investorFundsSummary" class="investor-funds-summary"></div>
+        <form id="investorPayoutForm" class="form investor-payout-form">
+          <h3>Выплата инвестору</h3>
+          <p class="muted">Сначала списывается заработанный доход, остаток — из вложений и возвращённого тела договора.</p>
+          <label>Сумма выплаты, ₽<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0" /></label>
+          <p id="investorPayoutPreview" class="muted"></p>
+          <label>Комментарий<input name="notes" placeholder="необязательно" /></label>
+          <button type="submit" class="primary">Выплатить</button>
+        </form>
+        <div id="investorPayoutHistory" class="investor-payout-history"></div>
         <form id="investorEditForm" class="form">
+          <h3>Контакты</h3>
           <input type="hidden" name="id" id="editInvestorId" />
           <label>Имя / фонд<input name="name" id="editInvestorName" required /></label>
           <label>Email<input name="email" id="editInvestorEmail" type="email" /></label>
           <label>Телефон<input name="phone" id="editInvestorPhone" /></label>
-          <label>Баланс, ₽<input name="balance" id="editInvestorBalance" type="number" step="0.01" /></label>
-          <button>Сохранить</button>
+          <button>Сохранить контакты</button>
         </form>
       </div>
     </div>
@@ -667,6 +697,6 @@
         });
       })();
     </script>
-    <script src="/app.js?v=29"></script>
+    <script src="/app.js?v=33"></script>
   </body>
 </html>

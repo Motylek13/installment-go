@@ -19,6 +19,7 @@ type CheckoutPayment struct {
 	ID              string     `json:"id"`
 	YooKassaID      string     `json:"yookassa_id,omitempty"`
 	UserID          string     `json:"user_id"`
+	MerchantID      string     `json:"merchant_id,omitempty"`
 	Purpose         string     `json:"purpose"`
 	ContractID      string     `json:"contract_id,omitempty"`
 	ScheduleID      string     `json:"schedule_id,omitempty"`
@@ -46,11 +47,39 @@ func moneyToYooKassa(amount Money) string {
 	return fmt.Sprintf("%.2f", float64(amount)/100)
 }
 
-func (a *App) yookassaAuthHeader() string {
-	shopID := strings.TrimSpace(os.Getenv("YOOKASSA_SHOP_ID"))
-	secret := strings.TrimSpace(os.Getenv("YOOKASSA_SECRET_KEY"))
+func yookassaAuthHeaderFor(shopID, secret string) string {
 	token := base64.StdEncoding.EncodeToString([]byte(shopID + ":" + secret))
 	return "Basic " + token
+}
+
+func (a *App) yookassaAuthHeader() string {
+	shopID, secret, ok := platformYooKassaCreds()
+	if !ok {
+		return ""
+	}
+	return yookassaAuthHeaderFor(shopID, secret)
+}
+
+func platformYooKassaCreds() (shopID, secret string, ok bool) {
+	shopID = strings.TrimSpace(os.Getenv("YOOKASSA_SHOP_ID"))
+	secret = strings.TrimSpace(os.Getenv("YOOKASSA_SECRET_KEY"))
+	if shopID == "" || secret == "" {
+		return "", "", false
+	}
+	return shopID, secret, true
+}
+
+func (a *App) yookassaCredsForCheckoutLocked(checkout *CheckoutPayment) (shopID, secret string, ok bool) {
+	if checkout == nil {
+		return "", "", false
+	}
+	if checkout.MerchantID != "" {
+		return merchantYooKassaCreds(a.store.Merchants[checkout.MerchantID])
+	}
+	if checkout.Purpose == "subscription" {
+		return platformYooKassaCreds()
+	}
+	return "", "", false
 }
 
 type yookassaCreateRequest struct {
@@ -93,7 +122,17 @@ type yookassaWebhookNotification struct {
 }
 
 func (a *App) createYooKassaPayment(user *User, purpose string, amount Money, description, returnQuery string, metadata map[string]string) (*CheckoutPayment, error) {
-	if !yookassaEnabled() {
+	shopID, secret, ok := platformYooKassaCreds()
+	if !ok {
+		return nil, fmt.Errorf("yookassa is not configured")
+	}
+	return a.createYooKassaPaymentWithCreds(shopID, secret, "", user, purpose, amount, description, returnQuery, metadata)
+}
+
+func (a *App) createYooKassaPaymentWithCreds(shopID, secret, merchantID string, user *User, purpose string, amount Money, description, returnQuery string, metadata map[string]string) (*CheckoutPayment, error) {
+	shopID = strings.TrimSpace(shopID)
+	secret = strings.TrimSpace(secret)
+	if shopID == "" || secret == "" {
 		return nil, fmt.Errorf("yookassa is not configured")
 	}
 	if metadata == nil {
@@ -103,6 +142,7 @@ func (a *App) createYooKassaPayment(user *User, purpose string, amount Money, de
 	checkout := &CheckoutPayment{
 		ID:          newID(),
 		UserID:      user.ID,
+		MerchantID:  merchantID,
 		Purpose:     purpose,
 		Amount:      amount,
 		Currency:    defaultCurrency,
@@ -132,7 +172,7 @@ func (a *App) createYooKassaPayment(user *User, purpose string, amount Money, de
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", a.yookassaAuthHeader())
+	httpReq.Header.Set("Authorization", yookassaAuthHeaderFor(shopID, secret))
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Idempotence-Key", checkout.ID)
 
@@ -161,12 +201,12 @@ func (a *App) createYooKassaPayment(user *User, purpose string, amount Money, de
 	return checkout, nil
 }
 
-func (a *App) fetchYooKassaPayment(yookassaID string) (*yookassaPaymentResponse, error) {
+func (a *App) fetchYooKassaPayment(yookassaID, shopID, secret string) (*yookassaPaymentResponse, error) {
 	httpReq, err := http.NewRequest(http.MethodGet, yookassaAPIURL+"/"+yookassaID, nil)
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", a.yookassaAuthHeader())
+	httpReq.Header.Set("Authorization", yookassaAuthHeaderFor(shopID, secret))
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
 		return nil, err
@@ -206,12 +246,17 @@ func (a *App) handleCheckout(w http.ResponseWriter, r *http.Request, parts []str
 		writeError(w, http.StatusNotFound, "payment not found")
 		return
 	}
-	if checkout.Status == "pending" && checkout.YooKassaID != "" && yookassaEnabled() {
-		if remote, err := a.fetchYooKassaPayment(checkout.YooKassaID); err == nil && remote.Status == "succeeded" {
-			_ = a.completeCheckoutPayment(checkout.ID, checkout.YooKassaID)
-			a.store.mu.RLock()
-			checkout = a.store.CheckoutPayments[parts[2]]
-			a.store.mu.RUnlock()
+	if checkout.Status == "pending" && checkout.YooKassaID != "" {
+		a.store.mu.RLock()
+		shopID, secret, ok := a.yookassaCredsForCheckoutLocked(checkout)
+		a.store.mu.RUnlock()
+		if ok {
+			if remote, err := a.fetchYooKassaPayment(checkout.YooKassaID, shopID, secret); err == nil && remote.Status == "succeeded" {
+				_ = a.completeCheckoutPayment(checkout.ID, checkout.YooKassaID)
+				a.store.mu.RLock()
+				checkout = a.store.CheckoutPayments[parts[2]]
+				a.store.mu.RUnlock()
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, checkout)
@@ -233,20 +278,32 @@ func (a *App) yookassaWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
 		return
 	}
-	if !yookassaEnabled() {
-		if isProduction() {
-			writeError(w, http.StatusServiceUnavailable, "yookassa is disabled")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
-		return
-	}
 	yookassaID := notification.Object.ID
 	if yookassaID == "" {
 		writeError(w, http.StatusBadRequest, "missing payment id")
 		return
 	}
-	remote, err := a.fetchYooKassaPayment(yookassaID)
+	internalID := notification.Object.Metadata["internal_id"]
+	a.store.mu.RLock()
+	var checkout *CheckoutPayment
+	if internalID != "" {
+		checkout = a.store.CheckoutPayments[internalID]
+	} else {
+		for _, payment := range a.store.CheckoutPayments {
+			if payment.YooKassaID == yookassaID {
+				checkout = payment
+				internalID = payment.ID
+				break
+			}
+		}
+	}
+	shopID, secret, credsOK := a.yookassaCredsForCheckoutLocked(checkout)
+	a.store.mu.RUnlock()
+	if internalID == "" || !credsOK {
+		writeError(w, http.StatusBadRequest, "unknown payment")
+		return
+	}
+	remote, err := a.fetchYooKassaPayment(yookassaID, shopID, secret)
 	if err != nil {
 		log.Printf("yookassa webhook verify failed: %v", err)
 		writeError(w, http.StatusBadGateway, "cannot verify payment")
@@ -254,21 +311,6 @@ func (a *App) yookassaWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if remote.Status != "succeeded" {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
-		return
-	}
-	internalID := notification.Object.Metadata["internal_id"]
-	if internalID == "" {
-		a.store.mu.RLock()
-		for _, payment := range a.store.CheckoutPayments {
-			if payment.YooKassaID == yookassaID {
-				internalID = payment.ID
-				break
-			}
-		}
-		a.store.mu.RUnlock()
-	}
-	if internalID == "" {
-		writeError(w, http.StatusBadRequest, "unknown payment")
 		return
 	}
 	if err := a.completeCheckoutPayment(internalID, yookassaID); err != nil {
@@ -408,14 +450,13 @@ func (a *App) clientCreateYooKassaPayment(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "contract_id and schedule_id are required")
 		return
 	}
-	if !yookassaEnabled() {
-		writeError(w, http.StatusServiceUnavailable, "ЮKassa не настроена")
-		return
-	}
-
 	a.store.mu.RLock()
 	contract := a.store.Contracts[req.ContractID]
 	item := a.store.Schedules[req.ScheduleID]
+	merchant := (*Merchant)(nil)
+	if contract != nil {
+		merchant = a.store.Merchants[contract.MerchantID]
+	}
 	a.store.mu.RUnlock()
 	if contract == nil || item == nil || item.ContractID != contract.ID {
 		writeError(w, http.StatusBadRequest, "contract or schedule item not found")
@@ -438,13 +479,18 @@ func (a *App) clientCreateYooKassaPayment(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "nothing to pay")
 		return
 	}
+	if !merchantYooKassaInstallmentsReady(merchant) {
+		writeError(w, http.StatusServiceUnavailable, "продавец не подключил оплату рассрочки через ЮKassa")
+		return
+	}
+	shopID, secret, _ := merchantYooKassaCreds(merchant)
 
 	description := fmt.Sprintf("Платеж по договору %s, взнос #%d", contract.Number, item.InstallmentNumber)
 	metadata := map[string]string{
 		"contract_id": req.ContractID,
 		"schedule_id": req.ScheduleID,
 	}
-	checkout, err := a.createYooKassaPayment(user, "installment", amount, description, "payment=return&purpose=installment", metadata)
+	checkout, err := a.createYooKassaPaymentWithCreds(shopID, secret, contract.MerchantID, user, "installment", amount, description, "payment=return&purpose=installment", metadata)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -454,7 +500,7 @@ func (a *App) clientCreateYooKassaPayment(w http.ResponseWriter, r *http.Request
 
 	a.store.mu.Lock()
 	a.store.CheckoutPayments[checkout.ID] = checkout
-	if err := a.store.saveLocked(); err != nil {
+	if err := a.store.persistLocked(); err != nil {
 		a.store.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -487,7 +533,7 @@ func (a *App) subscriptionPayWithYooKassa(w http.ResponseWriter, user *User, mon
 	checkout.Months = months
 	a.store.mu.Lock()
 	a.store.CheckoutPayments[checkout.ID] = checkout
-	if err := a.store.saveLocked(); err != nil {
+	if err := a.store.persistLocked(); err != nil {
 		a.store.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return true

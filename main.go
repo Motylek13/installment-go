@@ -54,6 +54,41 @@ func (m Money) IsPositive() bool {
 	return m > 0
 }
 
+// formatRublesDisplay formats kopecks as rubles with space thousands separator.
+func formatRublesDisplay(m Money) string {
+	rub := float64(m) / 100
+	negative := rub < 0
+	if negative {
+		rub = -rub
+	}
+	whole := int64(rub)
+	frac := int64(math.Round((rub - float64(whole)) * 100))
+	if frac >= 100 {
+		whole++
+		frac -= 100
+	}
+	return formatIntGroupedSign(whole, frac, negative)
+}
+
+func formatIntGroupedSign(whole, frac int64, negative bool) string {
+	s := strconv.FormatInt(whole, 10)
+	if len(s) > 3 {
+		var out []byte
+		for i, c := range s {
+			if i > 0 && (len(s)-i)%3 == 0 {
+				out = append(out, ' ')
+			}
+			out = append(out, byte(c))
+		}
+		s = string(out)
+	}
+	body := fmt.Sprintf("%s,%02d", s, frac)
+	if negative {
+		return "−" + body
+	}
+	return body
+}
+
 type User struct {
 	ID                  string    `json:"id"`
 	Email               string    `json:"email"`
@@ -91,17 +126,20 @@ type AuthCode struct {
 }
 
 type Merchant struct {
-	ID          string    `json:"id"`
-	UserID      string    `json:"user_id"`
-	Code        string    `json:"code"`
-	Name        string    `json:"name"`
-	Description string    `json:"description,omitempty"`
-	Email       string    `json:"email,omitempty"`
-	Phone       string    `json:"phone,omitempty"`
-	Active      bool      `json:"active"`
-	IsTest      bool      `json:"is_test,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                          string    `json:"id"`
+	UserID                      string    `json:"user_id"`
+	Code                        string    `json:"code"`
+	Name                        string    `json:"name"`
+	Description                 string    `json:"description,omitempty"`
+	Email                       string    `json:"email,omitempty"`
+	Phone                       string    `json:"phone,omitempty"`
+	Active                      bool      `json:"active"`
+	IsTest                      bool      `json:"is_test,omitempty"`
+	YooKassaShopID              string    `json:"yookassa_shop_id,omitempty"`
+	YooKassaSecretKey           string    `json:"-"`
+	YooKassaInstallmentsEnabled bool      `json:"yookassa_installments_enabled,omitempty"`
+	CreatedAt                   time.Time `json:"created_at"`
+	UpdatedAt                   time.Time `json:"updated_at"`
 }
 
 type Product struct {
@@ -158,15 +196,16 @@ type PassportDocument struct {
 }
 
 type Investor struct {
-	ID         string    `json:"id"`
-	MerchantID string    `json:"merchant_id,omitempty"`
-	Name       string    `json:"name"`
-	Email      string    `json:"email,omitempty"`
-	Phone      string    `json:"phone,omitempty"`
-	Balance    Money     `json:"balance"`
-	IsTest     bool      `json:"is_test,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID            string    `json:"id"`
+	MerchantID    string    `json:"merchant_id,omitempty"`
+	Name          string    `json:"name"`
+	Email         string    `json:"email,omitempty"`
+	Phone         string    `json:"phone,omitempty"`
+	Balance       Money     `json:"balance"`
+	EarnedBalance Money     `json:"earned_balance,omitempty"`
+	IsTest        bool      `json:"is_test,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type ClientReview struct {
@@ -264,6 +303,7 @@ type Store struct {
 	ClientReviews     map[string]*ClientReview     `json:"client_reviews"`
 	AuthCodes         map[string]*AuthCode         `json:"auth_codes"`
 	CheckoutPayments  map[string]*CheckoutPayment  `json:"checkout_payments"`
+	InvestorPayouts   map[string]*InvestorPayout   `json:"investor_payouts"`
 }
 
 type App struct {
@@ -413,6 +453,8 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 		a.handleSubscription(w, r, parts, user)
 	case "checkout":
 		a.handleCheckout(w, r, parts, user)
+	case "settings":
+		a.handleSettings(w, r, parts, user)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -856,7 +898,11 @@ func (a *App) handleMerchants(w http.ResponseWriter, r *http.Request, parts []st
 			}
 			merchants = append(merchants, merchant)
 		}
-		writeJSON(w, http.StatusOK, merchants)
+		out := make([]*Merchant, 0, len(merchants))
+		for _, merchant := range merchants {
+			out = append(out, merchantPublic(merchant))
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 
@@ -868,7 +914,7 @@ func (a *App) handleMerchants(w http.ResponseWriter, r *http.Request, parts []st
 			writeError(w, http.StatusNotFound, "merchant not found")
 			return
 		}
-		writeJSON(w, http.StatusOK, merchant)
+		writeJSON(w, http.StatusOK, merchantPublic(merchant))
 		return
 	}
 
@@ -904,7 +950,7 @@ func (a *App) handleMerchants(w http.ResponseWriter, r *http.Request, parts []st
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, merchant)
+		writeJSON(w, http.StatusOK, merchantPublic(merchant))
 		return
 	}
 
@@ -929,6 +975,12 @@ func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []st
 			writeError(w, http.StatusBadRequest, "name is required and balance cannot be negative")
 			return
 		}
+		creatorIsTest := a.store.isTestUserLocked(user)
+		investorIsTest := isTestEmail(req.Email) || isDemoName(req.Name)
+		if !creatorIsTest && investorIsTest {
+			writeError(w, http.StatusBadRequest, "укажите реальные имя и email инвестора (не демо-значения из формы: Investor One, investor@example.com)")
+			return
+		}
 		now := time.Now().UTC()
 		a.store.mu.Lock()
 		defer a.store.mu.Unlock()
@@ -944,7 +996,7 @@ func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []st
 			Email:      strings.TrimSpace(req.Email),
 			Phone:      strings.TrimSpace(req.Phone),
 			Balance:    req.Balance,
-			IsTest:     a.store.isTestUserLocked(user) || isTestEmail(req.Email) || isDemoName(req.Name),
+			IsTest:     creatorIsTest || investorIsTest,
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
@@ -952,25 +1004,35 @@ func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []st
 			investor.MerchantID = merchant.ID
 		}
 		a.store.Investors[investor.ID] = investor
-		if err := a.store.saveLocked(); err != nil {
+		if err := a.store.persistLocked(); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusCreated, investor)
+		writeJSON(w, http.StatusCreated, investorAPIPayloadLocked(a.store, investor))
 		return
 	}
 
 	if len(parts) == 2 && r.Method == http.MethodGet {
 		a.store.mu.RLock()
 		defer a.store.mu.RUnlock()
-		investors := make([]*Investor, 0, len(a.store.Investors))
+		investors := make([]map[string]any, 0, len(a.store.Investors))
 		for _, investor := range a.store.Investors {
 			if !a.store.investorAccessibleLocked(user, investor) {
 				continue
 			}
-			investors = append(investors, investor)
+			investors = append(investors, investorAPIPayloadLocked(a.store, investor))
 		}
 		writeJSON(w, http.StatusOK, investors)
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "payout" && r.Method == http.MethodPost {
+		a.handleInvestorPayout(w, r, parts, user)
+		return
+	}
+
+	if len(parts) == 4 && parts[3] == "payouts" && r.Method == http.MethodGet {
+		a.handleInvestorPayoutsList(w, r, parts, user)
 		return
 	}
 
@@ -1000,14 +1062,23 @@ func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []st
 		investor.Email = strings.TrimSpace(req.Email)
 		investor.Phone = strings.TrimSpace(req.Phone)
 		if req.Balance != nil {
-			investor.Balance = *req.Balance
+			newBalance := *req.Balance
+			if newBalance < 0 {
+				writeError(w, http.StatusBadRequest, "balance cannot be negative")
+				return
+			}
+			if newBalance < investor.EarnedBalance {
+				writeError(w, http.StatusBadRequest, "баланс не может быть меньше начисленного дохода; сначала оформите выплату")
+				return
+			}
+			investor.Balance = newBalance
 		}
 		investor.UpdatedAt = time.Now().UTC()
-		if err := a.store.saveLocked(); err != nil {
+		if err := a.store.persistLocked(); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, investor)
+		writeJSON(w, http.StatusOK, investorAPIPayloadLocked(a.store, investor))
 		return
 	}
 
@@ -2078,10 +2149,11 @@ func (a *App) handleClientPortal(w http.ResponseWriter, r *http.Request, parts [
 		product := a.store.Products[contract.ProductID]
 		merchant := a.store.Merchants[contract.MerchantID]
 		contracts = append(contracts, map[string]any{
-			"contract": contract,
-			"product":  product,
-			"merchant": merchant,
-			"schedule": a.store.scheduleByContractLocked(contract.ID),
+			"contract":         contract,
+			"product":          product,
+			"merchant":         merchantPublic(merchant),
+			"schedule":         a.store.scheduleByContractLocked(contract.ID),
+			"yookassa_enabled": merchantYooKassaInstallmentsReady(merchant),
 		})
 	}
 	_ = a.store.saveLocked()
@@ -2092,7 +2164,7 @@ func (a *App) handleClientPortal(w http.ResponseWriter, r *http.Request, parts [
 }
 
 func notificationMessage(kind string, contract *Contract, item *ScheduleItem) string {
-	amount := fmt.Sprintf("%.2f", float64(item.TotalAmount+item.PenaltyAmount-item.PaidAmount)/100)
+	amount := formatRublesDisplay(item.TotalAmount + item.PenaltyAmount - item.PaidAmount)
 	if kind == "overdue" {
 		return fmt.Sprintf("Просрочка по договору %s: платеж #%d на сумму %s, дней просрочки: %d", contract.Number, item.InstallmentNumber, amount, item.DaysOverdue)
 	}
@@ -3011,6 +3083,8 @@ func loadStore(path string) (*Store, error) {
 			return nil, err
 		}
 		migrateAllContractInvestors(store)
+		ensureStoreMaps(store)
+		store.syncInvestorEarnedBalancesLocked()
 		sanitizePassportDocuments(store.PassportDocuments)
 		return store, nil
 	}
@@ -3063,7 +3137,15 @@ func loadStore(path string) (*Store, error) {
 		store.CheckoutPayments = map[string]*CheckoutPayment{}
 	}
 	migrateAllContractInvestors(store)
+	ensureStoreMaps(store)
+	store.syncInvestorEarnedBalancesLocked()
 	return store, nil
+}
+
+func ensureStoreMaps(store *Store) {
+	if store.InvestorPayouts == nil {
+		store.InvestorPayouts = map[string]*InvestorPayout{}
+	}
 }
 
 func (s *Store) saveLocked() error {

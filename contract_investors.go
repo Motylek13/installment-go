@@ -290,6 +290,9 @@ func (s *Store) creditContractInvestorsLocked(contract *Contract, summary paymen
 		}
 		income := Money(math.Round(float64(summary.InvestorIncome) * incomeShare))
 		investor.Balance += principalReturn + income
+		if income > 0 {
+			investor.EarnedBalance += income
+		}
 		investor.UpdatedAt = paidAt
 	}
 }

@@ -157,11 +157,38 @@ function showToast(message, type = "neutral", durationMs = 3500) {
   }, durationMs);
 }
 
+/** Сумма в рублях: пробел между тысячами, запятая перед копейками (10 000,50). */
+function formatAmount(value, fractionDigits = 2) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    return fractionDigits > 0 ? "0,00" : "0";
+  }
+  const negative = n < 0;
+  const abs = Math.abs(n);
+  let intPart;
+  let decPart = "";
+  if (fractionDigits > 0) {
+    const fixed = abs.toFixed(fractionDigits);
+    [intPart, decPart] = fixed.split(".");
+  } else {
+    intPart = String(Math.round(abs));
+  }
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const body = decPart ? `${grouped},${decPart}` : grouped;
+  return negative ? `−${body}` : body;
+}
+
 function money(value) {
-  return Number(value || 0).toLocaleString("ru-RU", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  return formatAmount(value, 2);
+}
+
+function moneyInt(value) {
+  return formatAmount(value, 0);
+}
+
+function subscriptionPriceLabel() {
+  const rub = state.subscription?.price_rub ?? 500;
+  return `${moneyInt(rub)} ₽`;
 }
 
 function shortId(value) {
@@ -540,7 +567,7 @@ function updateTrialRestrictedUI() {
 
 function handleSubscriptionError(error) {
   if (error.code === "subscription_required" || error.status === 402) {
-    showToast(error.message || "Нужен тариф 500 ₽/мес", "warning");
+    showToast(error.message || `Нужен тариф ${subscriptionPriceLabel()}/мес`, "warning");
     navigate("settings");
     return true;
   }
@@ -755,7 +782,7 @@ function renderAccountSettings() {
       ${state.subscription?.applies ? `<div class="muted">${subscriptionActive() ? "Тариф: полный доступ" : `Пробный тариф · договоров ${state.subscription.trial_contracts_remaining}/${state.subscription.trial_contracts_limit}`}</div>` : ""}
       ${!subscriptionActive() && state.subscription?.applies ? `
         <button type="button" id="paySubscriptionBtn" class="primary subscription-pay-btn">
-          Оплатить 500 ₽/мес${state.subscription.yookassa_enabled ? " · ЮKassa" : ""}
+          Оплатить ${subscriptionPriceLabel()}/мес${state.subscription.yookassa_enabled ? " · ЮKassa" : ""}
         </button>
       ` : ""}
     </div>
@@ -988,6 +1015,7 @@ function navigate(page, options = {}) {
   applyPageToDOM(page);
   if (page === "settings") {
     renderAccountSettings();
+    renderYooKassaSettingsPanel();
   }
   if (page === "accounts" && isAdminUser()) {
     refreshAdminData().catch((error) => showToast(error.message, "danger"));
@@ -1071,8 +1099,10 @@ function closeContractDetail() {
 
 async function refreshAdminData() {
   state.platformUsers = await api("/api/users");
+  state.yookassaSettings = null;
   renderAccounts();
   renderAccountSettings();
+  renderYooKassaSettingsPanel();
 }
 
 async function refreshAll() {
@@ -1091,7 +1121,10 @@ async function refreshAll() {
   }
   try {
     await refreshSubscription();
-    const [clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews] = await Promise.all([
+    const yookassaSettingsPromise = isSellerUser()
+      ? api("/api/settings/yookassa").catch(() => null)
+      : Promise.resolve(null);
+    const [clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, yookassaSettings] = await Promise.all([
       api("/api/clients"),
       api("/api/merchants"),
       api("/api/investors"),
@@ -1102,8 +1135,9 @@ async function refreshAll() {
       api(`/api/notifications?days=${Number($("notificationDays")?.value || 3)}`),
       api("/api/client/me").catch(() => ({ contracts: [] })),
       api("/api/reviews"),
+      yookassaSettingsPromise,
     ]);
-    Object.assign(state, { clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, users: clients });
+    Object.assign(state, { clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, users: clients, yookassaSettings });
     renderAll();
   } catch (error) {
     if (error.code === "email_verification_required") {
@@ -1127,7 +1161,40 @@ function renderAll() {
   renderClientPortal();
   renderScoringClients();
   renderAccountSettings();
+  renderYooKassaSettingsPanel();
   renderSubscriptionUI();
+}
+
+function renderYooKassaSettingsPanel() {
+  const panel = $("yookassaSettingsPanel");
+  const form = $("yookassaSettingsForm");
+  if (!panel) return;
+  const show = isSellerUser() && platformReady();
+  panel.classList.toggle("hidden", !show);
+  if (!show || !form) return;
+  const cfg = state.yookassaSettings;
+  if (!cfg) return;
+  const shopInput = form.querySelector('[name="shop_id"]');
+  const secretInput = form.querySelector('[name="secret_key"]');
+  const enabledInput = form.querySelector('[name="installments_enabled"]');
+  if (shopInput) shopInput.value = cfg.yookassa_shop_id || "";
+  if (enabledInput) enabledInput.checked = Boolean(cfg.yookassa_installments_enabled);
+  if (secretInput && document.activeElement !== secretInput) secretInput.value = "";
+  const hint = $("yookassaSettingsHint");
+  if (!hint) return;
+  const lines = [];
+  if (cfg.webhook_url) {
+    lines.push(`Webhook в личном кабинете ЮKassa: <code>${escapeHtml(cfg.webhook_url)}</code>`);
+  }
+  if (cfg.yookassa_secret_configured) {
+    lines.push("Секретный ключ сохранён (оставьте поле пустым, чтобы не менять).");
+  }
+  if (cfg.yookassa_installments_ready) {
+    lines.push('<span class="pill success">Клиенты могут оплачивать взносы онлайн</span>');
+  } else if (cfg.yookassa_installments_enabled) {
+    lines.push('<span class="pill warning">Укажите Shop ID и секретный ключ</span>');
+  }
+  hint.innerHTML = lines.join("<br>") || "";
 }
 
 function dashboardMonthOptions() {
@@ -1205,7 +1272,7 @@ function deltaClass(value) {
 function deltaText(current, previous, isMoney = false) {
   const delta = numberOrZero(current) - numberOrZero(previous);
   const sign = delta > 0 ? "+" : "";
-  const value = isMoney ? money(delta) : Math.round(delta);
+  const value = isMoney ? money(delta) : moneyInt(Math.round(delta));
   if (!previous && !current) return "без изменений";
   if (!previous && current) return `${sign}${value} к прошлому месяцу`;
   const percent = Math.round((delta / Math.abs(previous)) * 100);
@@ -1236,7 +1303,7 @@ function renderMetrics() {
       return `
         <button class="metric" data-go="${page}">
           <span>${label}</span>
-          <b>${isMoney ? money(value) : value}</b>
+          <b>${isMoney ? money(value) : moneyInt(value)}</b>
           <small class="metric-change ${deltaClass(delta)}">${deltaText(value, previousValue, isMoney)}</small>
         </button>
       `;
@@ -1289,7 +1356,7 @@ function renderDashboardAnalytics(selectedMonth, current, previous) {
       return `
         <div class="comparison-card">
           <span>${label}</span>
-          <strong>${isMoney ? money(value) : value}</strong>
+          <strong>${isMoney ? money(value) : moneyInt(value)}</strong>
           <small class="${deltaClass(delta)}">${deltaText(value, previousValue, isMoney)}</small>
         </div>
       `;
@@ -1712,6 +1779,59 @@ function formatContractInvestors(contract) {
   return "нет";
 }
 
+function investorFundsHTML(investor) {
+  const balance = numberOrZero(investor.balance);
+  const earned = numberOrZero(investor.earned_balance);
+  const principal = numberOrZero(investor.principal_available);
+  const invested = numberOrZero(investor.invested_active);
+  return `
+    <p><strong>На счёте:</strong> ${money(balance)} ₽</p>
+    <p class="muted">Заработано (выплата в первую очередь): <strong>${money(earned)} ₽</strong></p>
+    <p class="muted">Вложения и возврат тела: ${money(principal)} ₽</p>
+    <p class="muted">В активных договорах: ${money(invested)} ₽</p>
+  `;
+}
+
+function previewInvestorPayout(investor, amount) {
+  const total = Math.max(0, numberOrZero(amount));
+  const earnedAvail = numberOrZero(investor.earned_balance);
+  const balance = numberOrZero(investor.balance);
+  const fromEarned = Math.min(total, earnedAvail);
+  const fromPrincipal = Math.max(0, total - fromEarned);
+  if (total <= 0) {
+    return "Укажите сумму выплаты.";
+  }
+  if (total > balance) {
+    return `Недостаточно средств. Доступно ${money(balance)} ₽.`;
+  }
+  return `Списание: доход ${money(fromEarned)} ₽ · вложения/тело ${money(fromPrincipal)} ₽`;
+}
+
+function renderInvestorPayoutHistory(payouts) {
+  const wrap = $("investorPayoutHistory");
+  if (!wrap) return;
+  if (!payouts?.length) {
+    wrap.innerHTML = `<p class="muted">Выплат пока не было.</p>`;
+    return;
+  }
+  wrap.innerHTML = `
+    <h3>История выплат</h3>
+    ${payouts
+      .map(
+        (p) => `
+      <div class="item">
+        <div class="item-row">
+          <strong>${money(p.amount)} ₽</strong>
+          <span class="muted">${new Date(p.created_at).toLocaleString("ru-RU")}</span>
+        </div>
+        <span class="muted">доход ${money(p.from_earned)} · вложения ${money(p.from_principal)}${p.notes ? ` · ${escapeHtml(p.notes)}` : ""}</span>
+      </div>
+    `,
+      )
+      .join("")}
+  `;
+}
+
 function renderInvestors() {
   renderContractInvestorRows();
   $("investorList").innerHTML =
@@ -1721,9 +1841,10 @@ function renderInvestors() {
           <button class="item" data-edit-investor="${investor.id}">
             <div class="item-row">
               <strong>${investor.name}</strong>
-              <span class="pill success">${money(investor.balance)}</span>
+              <span class="pill success">${money(investor.balance)} ₽</span>
             </div>
-            <span class="muted">${investor.email || "email не указан"} · ${shortId(investor.id)}</span>
+            <span class="muted">доход ${money(investor.earned_balance || 0)} · в договорах ${money(investor.invested_active || 0)}</span>
+            <span class="muted">${investor.email || "email не указан"}</span>
           </button>
         `,
       )
@@ -1891,13 +2012,32 @@ async function editMerchant(id) {
 }
 
 async function editInvestor(id) {
-  const investor = state.investors.find((item) => item.id === id);
+  let investor = state.investors.find((item) => item.id === id);
   if (!investor) return;
+  let payouts = [];
+  try {
+    const data = await api(`/api/investors/${id}/payouts`);
+    if (data?.investor) {
+      const idx = state.investors.findIndex((item) => item.id === id);
+      if (idx >= 0) state.investors[idx] = data.investor;
+      investor = data.investor;
+    }
+    payouts = data?.payouts || [];
+  } catch {
+    /* use cached investor */
+  }
   $("editInvestorId").value = investor.id;
   $("editInvestorName").value = investor.name || "";
   $("editInvestorEmail").value = investor.email || "";
   $("editInvestorPhone").value = investor.phone || "";
-  $("editInvestorBalance").value = investor.balance || 0;
+  const summary = $("investorFundsSummary");
+  if (summary) summary.innerHTML = investorFundsHTML(investor);
+  renderInvestorPayoutHistory(payouts);
+  const payoutForm = $("investorPayoutForm");
+  if (payoutForm) {
+    payoutForm.reset();
+    $("investorPayoutPreview").textContent = "";
+  }
   $("investorModal").classList.remove("hidden");
 }
 
@@ -2072,10 +2212,10 @@ function renderNotifications() {
 
 function renderClientPortal() {
   const contracts = state.clientPortal?.contracts || [];
-  const yookassa = state.subscription?.yookassa_enabled;
   $("clientPortalPanel").innerHTML =
     contracts
-      .map(({ contract, product, merchant, schedule }) => {
+      .map(({ contract, product, merchant, schedule, yookassa_enabled: yookassaEnabled }) => {
+        const yookassa = Boolean(yookassaEnabled);
         const next = schedule.find((item) => item.status !== "paid");
         const nextDue = next ? next.total_amount + next.penalty_amount - next.paid_amount : 0;
         return `
@@ -2089,7 +2229,7 @@ function renderClientPortal() {
             <p>Ежемесячно: ${money(contract.monthly_payment)} · срок до ${contract.end_date}</p>
             <p>Следующий платеж: ${next ? `${next.due_date}, ${money(nextDue)}` : "нет"}</p>
             ${next && yookassa ? `<button type="button" class="primary" data-pay-installment="${contract.id}:${next.id}">Оплатить ${money(nextDue)} через ЮKassa</button>` : ""}
-            ${next && !yookassa ? `<p class="muted">Онлайн-оплата появится после подключения ЮKassa на сервере.</p>` : ""}
+            ${next && !yookassa ? `<p class="muted">Онлайн-оплата появится, когда продавец подключит ЮKassa в настройках.</p>` : ""}
             <details>
               <summary>Все сроки оплаты</summary>
               <div class="table-wrap">
@@ -2633,6 +2773,26 @@ function bindForms() {
     }
   });
 
+  $("yookassaSettingsForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const data = formData(event.target);
+      state.yookassaSettings = await api("/api/settings/yookassa", {
+        method: "PUT",
+        body: JSON.stringify({
+          installments_enabled: Boolean(data.installments_enabled),
+          shop_id: (data.shop_id || "").trim(),
+          secret_key: (data.secret_key || "").trim(),
+        }),
+      });
+      event.target.querySelector('[name="secret_key"]').value = "";
+      renderYooKassaSettingsPanel();
+      showToast("Настройки ЮKassa сохранены", "success");
+    } catch (error) {
+      showToast(`Ошибка: ${error.message}`, "danger");
+    }
+  });
+
   $("merchantForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
@@ -2651,6 +2811,12 @@ function bindForms() {
   $("investorForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = formData(event.target);
+    const name = String(data.name || "").trim();
+    const email = String(data.email || "").trim();
+    if (/@example\.com$/i.test(email) || /^investor\s+one$/i.test(name)) {
+      showToast("Укажите реальные имя и email (не демо-значения из подсказки формы)", "warning");
+      return;
+    }
     try {
       await api("/api/investors", {
         method: "POST",
@@ -2661,10 +2827,11 @@ function bindForms() {
           balance: numberOrZero(data.balance),
         }),
       });
+      event.target.reset();
       await refreshAll();
       showToast("Инвестор создан", "success");
     } catch (error) {
-      showToast(`Ошибка инвестора: ${error.message}`, "danger");
+      showToast(error.message || "Ошибка инвестора", "danger");
     }
   });
 
@@ -2696,7 +2863,7 @@ function bindForms() {
   $("contractForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!canCreateContract()) {
-      showToast("Пробный лимит исчерпан. Оформите тариф 500 ₽/мес.", "warning");
+      showToast(`Пробный лимит исчерпан. Оформите тариф ${subscriptionPriceLabel()}/мес.`, "warning");
       navigate("settings");
       return;
     }
@@ -2765,22 +2932,70 @@ function bindForms() {
     }
   });
 
+  $("investorPayoutForm")?.addEventListener("input", (event) => {
+    const investor = state.investors.find((item) => item.id === $("editInvestorId")?.value);
+    const preview = $("investorPayoutPreview");
+    if (!investor || !preview) return;
+    const amount =
+      event.target?.name === "amount" ? event.target.value : $("investorPayoutForm")?.querySelector('[name="amount"]')?.value;
+    preview.textContent = previewInvestorPayout(investor, amount);
+  });
+
+  $("investorPayoutForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const investorId = $("editInvestorId")?.value;
+    const investor = state.investors.find((item) => item.id === investorId);
+    if (!investor) return;
+    const data = formData(event.target);
+    const amount = numberOrZero(data.amount);
+    if (amount <= 0) {
+      showToast("Укажите сумму выплаты", "warning");
+      return;
+    }
+    if (amount > numberOrZero(investor.balance)) {
+      showToast(previewInvestorPayout(investor, amount), "warning");
+      return;
+    }
+    try {
+      const response = await api(`/api/investors/${investorId}/payout`, {
+        method: "POST",
+        body: JSON.stringify({ amount, notes: data.notes || "" }),
+      });
+      if (response?.investor) {
+        const idx = state.investors.findIndex((item) => item.id === investorId);
+        if (idx >= 0) state.investors[idx] = response.investor;
+      }
+      event.target.reset();
+      $("investorFundsSummary").innerHTML = investorFundsHTML(response.investor || investor);
+      const history = await api(`/api/investors/${investorId}/payouts`);
+      renderInvestorPayoutHistory(history?.payouts || []);
+      renderInvestors();
+      showToast(
+        `Выплачено ${money(amount)} ₽ (доход ${money(response?.payout?.from_earned)} · вложения ${money(response?.payout?.from_principal)})`,
+        "success",
+      );
+    } catch (error) {
+      showToast(error.message || "Ошибка выплаты", "danger");
+    }
+  });
+
   $("investorEditForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = formData(event.target);
     try {
-      await api(`/api/investors/${data.id}`, {
+      const updated = await api(`/api/investors/${data.id}`, {
         method: "PUT",
         body: JSON.stringify({
           name: data.name,
           email: data.email,
           phone: data.phone,
-          balance: numberOrZero(data.balance),
         }),
       });
-      $("investorModal").classList.add("hidden");
-      showToast("Инвестор обновлен", "success");
-      await refreshAll();
+      const idx = state.investors.findIndex((item) => item.id === data.id);
+      if (idx >= 0) state.investors[idx] = updated;
+      $("investorFundsSummary").innerHTML = investorFundsHTML(updated);
+      renderInvestors();
+      showToast("Контакты инвестора обновлены", "success");
       if (state.selectedContractId) await loadContractDetail();
     } catch (error) {
       showToast(`Ошибка инвестора: ${error.message}`, "danger");
