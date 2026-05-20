@@ -108,6 +108,8 @@ const state = {
   clientSearchResults: [],
   merchants: [],
   investors: [],
+  investorForecastMonths: 6,
+  investorOverview: null,
   products: [],
   contracts: [],
   payments: [],
@@ -1020,6 +1022,35 @@ function navigate(page, options = {}) {
   if (page === "accounts" && isAdminUser()) {
     refreshAdminData().catch((error) => showToast(error.message, "danger"));
   }
+  if (page === "investors") {
+    loadInvestorAnalytics().catch((error) => showToast(error.message, "danger"));
+  }
+}
+
+function selectedInvestorForecastMonths() {
+  const select = $("investorForecastMonths");
+  const months = Number(select?.value || state.investorForecastMonths || 6);
+  return Number.isFinite(months) && months > 0 ? months : 6;
+}
+
+async function loadInvestorAnalytics() {
+  const months = selectedInvestorForecastMonths();
+  state.investorForecastMonths = months;
+  const select = $("investorForecastMonths");
+  if (select) select.value = String(months);
+  const [investors, overview] = await Promise.all([
+    api(`/api/investors?forecast_months=${months}`),
+    api(`/api/investors/overview?forecast_months=${months}`),
+  ]);
+  state.investors = investors;
+  state.investorOverview = overview;
+  const hint = $("investorForecastPeriodHint");
+  if (hint && overview) {
+    hint.textContent = `Прогноз дохода и возврата тела по графикам платежей с ${overview.forecast_from} по ${overview.forecast_to} (без учёта просрочек).`;
+  }
+  renderInvestorOverview();
+  renderInvestors();
+  renderContractInvestorRows();
 }
 
 function showContractForm(show) {
@@ -1124,10 +1155,14 @@ async function refreshAll() {
     const yookassaSettingsPromise = isSellerUser()
       ? api("/api/settings/yookassa").catch(() => null)
       : Promise.resolve(null);
-    const [clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, yookassaSettings] = await Promise.all([
+    const forecastMonths = state.investorForecastMonths || 6;
+    const overviewPromise = !isAdminUser()
+      ? api(`/api/investors/overview?forecast_months=${forecastMonths}`).catch(() => null)
+      : Promise.resolve(null);
+    const [clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, yookassaSettings, investorOverview] = await Promise.all([
       api("/api/clients"),
       api("/api/merchants"),
-      api("/api/investors"),
+      api(`/api/investors?forecast_months=${forecastMonths}`),
       api("/api/products"),
       api("/api/contracts"),
       api("/api/payments"),
@@ -1136,8 +1171,9 @@ async function refreshAll() {
       api("/api/client/me").catch(() => ({ contracts: [] })),
       api("/api/reviews"),
       yookassaSettingsPromise,
+      overviewPromise,
     ]);
-    Object.assign(state, { clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, users: clients, yookassaSettings });
+    Object.assign(state, { clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, users: clients, yookassaSettings, investorOverview });
     renderAll();
   } catch (error) {
     if (error.code === "email_verification_required") {
@@ -1154,6 +1190,7 @@ function renderAll() {
   renderClientsHint();
   renderMerchants();
   renderInvestors();
+  renderInvestorOverview();
   renderProducts();
   renderContracts();
   renderPayments();
@@ -1807,6 +1844,88 @@ function previewInvestorPayout(investor, amount) {
   return `Списание: доход ${money(fromEarned)} ₽ · вложения/тело ${money(fromPrincipal)} ₽`;
 }
 
+function renderInvestorOverview() {
+  const wrap = $("investorOverviewStats");
+  const o = state.investorOverview;
+  if (!wrap || !o) {
+    if (wrap) wrap.innerHTML = "";
+    return;
+  }
+  const statusLines = Object.entries(o.by_status || {})
+    .map(([status, count]) => `${status}: ${count}`)
+    .join(" · ");
+  const cards = [
+    ["Инвесторов", formatAmount(o.investors_count, 0), false],
+    ["Договоров всего", formatAmount(o.contracts_total, 0), false],
+    ["С инвесторами", formatAmount(o.contracts_with_investors, 0), false],
+    ["Активных", formatAmount(o.contracts_active, 0), false],
+    ["Завершённых", formatAmount(o.contracts_completed, 0), false],
+    ["Просроченных", formatAmount(o.contracts_overdue, 0), false],
+    ["В обороте", money(o.invested_active_total), true],
+    ["Доход за всё время", money(o.earned_lifetime_total), true],
+    ["Выплачено инвесторам", money(o.payouts_total), true],
+    ["Прогноз дохода", money(o.forecast_income_total), true],
+    ["Прогноз возврата тела", money(o.forecast_principal_total), true],
+    ["Прогноз всего", money(o.forecast_cashflow_total), true],
+  ];
+  wrap.innerHTML = `
+    ${cards
+      .map(
+        ([label, value, isRub]) => `
+      <div class="investor-stat-card">
+        <span>${label}</span>
+        <strong>${value}${isRub ? " ₽" : ""}</strong>
+      </div>`,
+      )
+      .join("")}
+    ${statusLines ? `<p class="muted" style="grid-column:1/-1;margin:8px 0 0">По статусам: ${statusLines}</p>` : ""}
+  `;
+}
+
+function renderInvestorStatsDetail(investor) {
+  const wrap = $("investorStatsDetail");
+  if (!wrap) return;
+  const st = investor?.stats;
+  if (!st) {
+    wrap.innerHTML = "";
+    return;
+  }
+  const rows = (st.contracts || [])
+    .map(
+      (c) => `
+      <tr>
+        <td>${escapeHtml(c.contract_number)}</td>
+        <td>${pill(c.status)}</td>
+        <td>${money(c.funded_amount)}</td>
+        <td>${c.income_percent || 0}%</td>
+        <td>${money(c.earned_lifetime)}</td>
+        <td>${money(c.forecast_income)}</td>
+        <td>${money(c.forecast_principal_return)}</td>
+      </tr>
+    `,
+    )
+    .join("");
+  wrap.innerHTML = `
+    <h3>Статистика · ${escapeHtml(investor.name)}</h3>
+    <p class="muted">Участвует в <strong>${st.contracts_total}</strong> договор(ах): активных ${st.contracts_active}, завершённых ${st.contracts_completed}, отменённых ${st.contracts_cancelled}${st.contracts_overdue ? `, просроченных ${st.contracts_overdue}` : ""}.</p>
+    <div class="investor-stats-grid" style="margin:10px 0">
+      <div class="investor-stat-card"><span>Вложено за всё время</span><strong>${money(st.total_funded_lifetime)} ₽</strong></div>
+      <div class="investor-stat-card"><span>Заработано</span><strong>${money(st.earned_lifetime)} ₽</strong></div>
+      <div class="investor-stat-card"><span>Выплат</span><strong>${st.payouts_count} · ${money(st.payouts_total)} ₽</strong></div>
+      <div class="investor-stat-card"><span>Прогноз дохода</span><strong>${money(st.forecast_income)} ₽</strong></div>
+      <div class="investor-stat-card"><span>Прогноз возврата тела</span><strong>${money(st.forecast_principal_return)} ₽</strong></div>
+      <div class="investor-stat-card"><span>Прогноз всего</span><strong>${money(st.forecast_total_cashflow)} ₽</strong></div>
+    </div>
+    ${
+      rows
+        ? `<div class="table-wrap"><table class="investor-contracts-table">
+        <thead><tr><th>Договор</th><th>Статус</th><th>Вложено</th><th>Доля дохода</th><th>Заработано</th><th>Прогноз дохода</th><th>Прогноз тела</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`
+        : `<p class="muted">Нет договоров с участием этого инвестора.</p>`
+    }
+  `;
+}
+
 function renderInvestorPayoutHistory(payouts) {
   const wrap = $("investorPayoutHistory");
   if (!wrap) return;
@@ -1837,16 +1956,20 @@ function renderInvestors() {
   $("investorList").innerHTML =
     state.investors
       .map(
-        (investor) => `
+        (investor) => {
+          const st = investor.stats || {};
+          return `
           <button class="item" data-edit-investor="${investor.id}">
             <div class="item-row">
               <strong>${investor.name}</strong>
               <span class="pill success">${money(investor.balance)} ₽</span>
             </div>
+            <span class="muted">${st.contracts_total || 0} договор(ов) · прогноз ${money(st.forecast_income || 0)} ₽</span>
             <span class="muted">доход ${money(investor.earned_balance || 0)} · в договорах ${money(investor.invested_active || 0)}</span>
             <span class="muted">${investor.email || "email не указан"}</span>
           </button>
-        `,
+        `;
+        },
       )
       .join("") || `<div class="empty">Добавьте инвестора для учета привлеченных денег.</div>`;
   bindEditButtons();
@@ -2015,8 +2138,9 @@ async function editInvestor(id) {
   let investor = state.investors.find((item) => item.id === id);
   if (!investor) return;
   let payouts = [];
+  const months = selectedInvestorForecastMonths();
   try {
-    const data = await api(`/api/investors/${id}/payouts`);
+    const data = await api(`/api/investors/${id}/payouts?forecast_months=${months}`);
     if (data?.investor) {
       const idx = state.investors.findIndex((item) => item.id === id);
       if (idx >= 0) state.investors[idx] = data.investor;
@@ -2032,6 +2156,7 @@ async function editInvestor(id) {
   $("editInvestorPhone").value = investor.phone || "";
   const summary = $("investorFundsSummary");
   if (summary) summary.innerHTML = investorFundsHTML(investor);
+  renderInvestorStatsDetail(investor);
   renderInvestorPayoutHistory(payouts);
   const payoutForm = $("investorPayoutForm");
   if (payoutForm) {
@@ -2829,6 +2954,9 @@ function bindForms() {
       });
       event.target.reset();
       await refreshAll();
+      if (state.page === "investors") {
+        await loadInvestorAnalytics();
+      }
       showToast("Инвестор создан", "success");
     } catch (error) {
       showToast(error.message || "Ошибка инвестора", "danger");
@@ -2970,6 +3098,10 @@ function bindForms() {
       const history = await api(`/api/investors/${investorId}/payouts`);
       renderInvestorPayoutHistory(history?.payouts || []);
       renderInvestors();
+      renderInvestorStatsDetail(response.investor || investor);
+      if (state.page === "investors") {
+        loadInvestorAnalytics().catch(() => {});
+      }
       showToast(
         `Выплачено ${money(amount)} ₽ (доход ${money(response?.payout?.from_earned)} · вложения ${money(response?.payout?.from_principal)})`,
         "success",
@@ -3148,6 +3280,10 @@ $("contractMinRemaining").addEventListener("input", renderContracts);
 $("contractMaxRemaining").addEventListener("input", renderContracts);
 $("paymentSearch").addEventListener("input", renderPayments);
 $("closeInvestorModalBtn").addEventListener("click", () => $("investorModal").classList.add("hidden"));
+
+$("investorForecastMonths")?.addEventListener("change", () => {
+  loadInvestorAnalytics().catch((error) => showToast(error.message, "danger"));
+});
 $("closeMerchantModalBtn").addEventListener("click", () => $("merchantModal").classList.add("hidden"));
 $("closeProductModalBtn").addEventListener("click", () => $("productModal").classList.add("hidden"));
 $("closeClientModalBtn").addEventListener("click", () => $("clientModal").classList.add("hidden"));

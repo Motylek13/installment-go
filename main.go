@@ -1008,11 +1008,17 @@ func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []st
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusCreated, investorAPIPayloadLocked(a.store, investor))
+		writeJSON(w, http.StatusCreated, investorAPIPayloadLocked(a.store, investor, user, 0))
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "overview" && r.Method == http.MethodGet {
+		a.handleInvestorsOverview(w, r, user)
 		return
 	}
 
 	if len(parts) == 2 && r.Method == http.MethodGet {
+		months := parseForecastMonths(r)
 		a.store.mu.RLock()
 		defer a.store.mu.RUnlock()
 		investors := make([]map[string]any, 0, len(a.store.Investors))
@@ -1020,7 +1026,7 @@ func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []st
 			if !a.store.investorAccessibleLocked(user, investor) {
 				continue
 			}
-			investors = append(investors, investorAPIPayloadLocked(a.store, investor))
+			investors = append(investors, investorAPIPayloadLocked(a.store, investor, user, months))
 		}
 		writeJSON(w, http.StatusOK, investors)
 		return
@@ -1078,7 +1084,7 @@ func (a *App) handleInvestors(w http.ResponseWriter, r *http.Request, parts []st
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, investorAPIPayloadLocked(a.store, investor))
+		writeJSON(w, http.StatusOK, investorAPIPayloadLocked(a.store, investor, user, 0))
 		return
 	}
 

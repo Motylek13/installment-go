@@ -209,7 +209,7 @@ func investorPayoutsForInvestor(store *Store, investorID string) []*InvestorPayo
 	return out
 }
 
-func investorAPIPayloadLocked(store *Store, investor *Investor) map[string]any {
+func investorAPIPayloadLocked(store *Store, investor *Investor, user *User, forecastMonths int) map[string]any {
 	if investor == nil {
 		return nil
 	}
@@ -227,6 +227,9 @@ func investorAPIPayloadLocked(store *Store, investor *Investor) map[string]any {
 		"is_test":             investor.IsTest,
 		"created_at":          investor.CreatedAt,
 		"updated_at":          investor.UpdatedAt,
+	}
+	if user != nil && forecastMonths > 0 {
+		payload["stats"] = store.computeInvestorStatsLocked(investor, user, forecastMonths)
 	}
 	return payload
 }
@@ -262,12 +265,13 @@ func (a *App) handleInvestorPayout(w http.ResponseWriter, r *http.Request, parts
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"payout":   payout,
-		"investor": investorAPIPayloadLocked(a.store, investor),
+		"investor": investorAPIPayloadLocked(a.store, investor, user, parseForecastMonths(r)),
 	})
 }
 
 func (a *App) handleInvestorPayoutsList(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
 	investorID := parts[2]
+	months := parseForecastMonths(r)
 	a.store.mu.RLock()
 	defer a.store.mu.RUnlock()
 	investor := a.store.Investors[investorID]
@@ -276,7 +280,7 @@ func (a *App) handleInvestorPayoutsList(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"investor": investorAPIPayloadLocked(a.store, investor),
+		"investor": investorAPIPayloadLocked(a.store, investor, user, months),
 		"payouts":  investorPayoutsForInvestor(a.store, investorID),
 	})
 }

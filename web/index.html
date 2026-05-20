@@ -232,6 +232,22 @@
           </section>
 
           <section id="page-investors" class="page">
+            <div class="panel investor-overview-panel">
+              <div class="panel-head">
+                <h2>Статистика и прогноз</h2>
+                <label class="forecast-period-label">
+                  Период прогноза
+                  <select id="investorForecastMonths">
+                    <option value="3">3 месяца</option>
+                    <option value="6" selected>6 месяцев</option>
+                    <option value="12">12 месяцев</option>
+                    <option value="24">24 месяца</option>
+                  </select>
+                </label>
+              </div>
+              <p id="investorForecastPeriodHint" class="muted"></p>
+              <div id="investorOverviewStats" class="investor-stats-grid"></div>
+            </div>
             <div class="grid two">
               <div class="panel">
                 <h2>Новый инвестор</h2>
@@ -591,6 +607,7 @@
           <button id="closeInvestorModalBtn" class="secondary" type="button">Закрыть</button>
         </div>
         <div id="investorFundsSummary" class="investor-funds-summary"></div>
+        <div id="investorStatsDetail" class="investor-stats-detail"></div>
         <form id="investorPayoutForm" class="form investor-payout-form">
           <h3>Выплата инвестору</h3>
           <p class="muted">Сначала списывается заработанный доход, остаток — из вложений и возвращённого тела договора.</p>
@@ -697,6 +714,6 @@
         });
       })();
     </script>
-    <script src="/app.js?v=33"></script>
+    <script src="/app.js?v=34"></script>
   </body>
 </html>
