@@ -28,32 +28,6 @@ type investorFundsView struct {
 	InvestedActive     Money `json:"invested_active"`
 }
 
-func investorIncomeShareFromPayment(contract *Contract, payment *Payment, investorID string) Money {
-	if contract == nil || payment == nil || payment.InvestorIncome <= 0 {
-		return 0
-	}
-	allocs := normalizedContractInvestorAllocations(contract)
-	totalFunded := contractInvestorTotalFunded(contract, allocs)
-	if totalFunded <= 0 {
-		return 0
-	}
-	var incomeWeightSum float64
-	for _, alloc := range allocs {
-		incomeWeightSum += allocationIncomeWeight(alloc, totalFunded)
-	}
-	var income Money
-	for _, alloc := range allocs {
-		if alloc.InvestorID != investorID {
-			continue
-		}
-		share := 0.0
-		if incomeWeightSum > 0 {
-			share = allocationIncomeWeight(alloc, totalFunded) / incomeWeightSum
-		}
-		income += Money(math.Round(float64(payment.InvestorIncome) * share))
-	}
-	return income
-}
 
 func (s *Store) investorPrincipalReturnedLocked(investorID, contractID string) Money {
 	contract := s.Contracts[contractID]
@@ -121,7 +95,10 @@ func (s *Store) syncInvestorEarnedBalancesLocked() {
 		investor.EarnedBalance = 0
 	}
 	for _, payment := range s.Payments {
-		if payment.Status != "completed" || payment.InvestorIncome <= 0 {
+		if payment.Status != "completed" {
+			continue
+		}
+		if payment.InvestorIncome+payment.InstallmentIncome <= 0 {
 			continue
 		}
 		contract := s.Contracts[payment.ContractID]
@@ -138,7 +115,7 @@ func (s *Store) syncInvestorEarnedBalancesLocked() {
 			if investor == nil {
 				continue
 			}
-			investor.EarnedBalance += investorIncomeShareFromPayment(contract, payment, alloc.InvestorID)
+			investor.EarnedBalance += s.investorIncomeShareFromPaymentLocked(contract, payment, alloc.InvestorID)
 		}
 	}
 	if s.InvestorPayouts == nil {
@@ -214,22 +191,32 @@ func investorAPIPayloadLocked(store *Store, investor *Investor, user *User, fore
 		return nil
 	}
 	funds := store.investorFundsViewLocked(investor)
+	mode := normalizedInvestorIncomeMode(investor.IncomeMode)
 	payload := map[string]any{
-		"id":                  investor.ID,
-		"merchant_id":         investor.MerchantID,
-		"name":                investor.Name,
-		"email":               investor.Email,
-		"phone":               investor.Phone,
-		"balance":             investor.Balance,
-		"earned_balance":      funds.EarnedBalance,
-		"principal_available": funds.PrincipalAvailable,
-		"invested_active":     funds.InvestedActive,
-		"is_test":             investor.IsTest,
-		"created_at":          investor.CreatedAt,
-		"updated_at":          investor.UpdatedAt,
+		"id":                     investor.ID,
+		"merchant_id":            investor.MerchantID,
+		"name":                   investor.Name,
+		"email":                  investor.Email,
+		"phone":                  investor.Phone,
+		"balance":                investor.Balance,
+		"earned_balance":         funds.EarnedBalance,
+		"principal_available":    funds.PrincipalAvailable,
+		"invested_active":        funds.InvestedActive,
+		"income_mode":            mode,
+		"default_income_percent": investor.DefaultIncomePercent,
+		"fixed_income_amount":    investor.FixedIncomeAmount,
+		"is_test":                investor.IsTest,
+		"created_at":             investor.CreatedAt,
+		"updated_at":             investor.UpdatedAt,
 	}
 	if user != nil && forecastMonths > 0 {
 		payload["stats"] = store.computeInvestorStatsLocked(investor, user, forecastMonths)
+	}
+	if block := store.investorDeleteBlockReasonLocked(investor.ID); block != "" {
+		payload["deletable"] = false
+		payload["delete_block_reason"] = block
+	} else {
+		payload["deletable"] = true
 	}
 	return payload
 }

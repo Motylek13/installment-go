@@ -2,12 +2,15 @@
 
 ## Аутентификация
 
-- Пароли хранятся как **bcrypt** (`bcrypt:`); старые SHA-256 хэши принимаются при входе и автоматически обновляются.
-- Сессия: **HttpOnly cookie** `installment_session` (в production токен не отдаётся в JSON).
+- Пароли: **Argon2id** (`argon2id:`); legacy bcrypt/SHA-256 принимаются при входе и мигрируют.
+- Access token 15 мин + **refresh rotation** (cookie `installment_refresh`, путь `/api/auth`).
+- Сессия: **HttpOnly cookie** `installment_session` (в production access token не в JSON).
+- **MFA TOTP**: `POST /api/auth/mfa/setup|enable|disable|verify` (action в `parts[3]`), вход с `mfa_code`; UI в Настройки → Безопасность.
+- **CSRF**: cookie `installment_csrf` + заголовок `X-CSRF-Token` на mutating `/api/*`.
 - OAuth: редирект `/?oauth=success` без токена в URL.
-- Коды email/SMS-подобной верификации хранятся в виде **HMAC-хэша**, не plaintext.
-- `dev_code` в API только при `AUTH_DEV_MODE=true` и `APP_ENV` ≠ `production`.
-- Лимит попыток входа/регистрации: 20 запросов/мин с IP.
+- Коды email хранятся как **HMAC-хэша**.
+- Rate limit: auth 20/min, sensitive 10/min, API 600/min, webhook 120/min.
+- Полный отчёт: [SECURITY_AUDIT.md](./SECURITY_AUDIT.md).
 
 ## Паспортные данные
 
@@ -21,7 +24,9 @@
 - Сохранение после каждой операции; при остановке контейнера — дополнительный flush.
 - Ежедневный бэкап: сервис `backup` → каталог `./backups` (7 копий).
 - Пароль админа из `.env` **не перезаписывается** при перезапуске (только при первом создании или `ADMIN_FORCE_RESET_PASSWORD=true`).
-- Сброшенные админом пароли пользователей хранятся в БД и переживают рестарт.
+- Хеши паролей пользователей сохраняются в `app_state` (поле `password_hash` в JSON) и переживают рестарт и деплой.
+- Reconcile **не** меняет пароли; случайная подстановка пароля при пустом хеше отключена.
+- В API ответах по-прежнему используется `publicUser()` — хеш пароля клиенту не отдаётся.
 
 ## Production checklist
 

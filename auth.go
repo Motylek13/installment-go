@@ -64,15 +64,18 @@ func publicUser(user *User) *User {
 	}
 	copy := *user
 	copy.PasswordHash = ""
+	copy.MFASecret = ""
+	copy.SessionVersion = 0
 	return &copy
 }
 
-func (a *App) authPayload(user *User, merchant *Merchant) map[string]any {
+func (a *App) authPayload(user *User, merchant *Merchant, accessToken string) map[string]any {
 	payload := map[string]any{
 		"user":                     publicUser(user),
-		"token":                    a.issueToken(user.ID, 24*time.Hour),
+		"token":                    accessToken,
 		"platform_ready":           userPlatformReady(user),
 		"needs_email_verification": !userPlatformReady(user),
+		"mfa_enabled":              user.MFAEnabled,
 	}
 	if merchant != nil {
 		payload["merchant"] = merchant
@@ -96,6 +99,8 @@ func (a *App) handleAuth(w http.ResponseWriter, r *http.Request, parts []string)
 	switch parts[2] {
 	case "register":
 		a.authRegister(w, r)
+	case "register-client":
+		a.authRegisterBuyer(w, r)
 	case "login":
 		a.authLogin(w, r)
 	case "providers":
@@ -104,6 +109,18 @@ func (a *App) handleAuth(w http.ResponseWriter, r *http.Request, parts []string)
 		a.authSession(w, r)
 	case "logout":
 		a.authLogout(w, r)
+	case "refresh":
+		a.authRefresh(w, r)
+	case "csrf":
+		a.authCSRF(w, r)
+	case "mfa":
+		if len(parts) < 3 {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		a.handleAuthMFA(w, r, parts)
+	case "saml":
+		a.handleAuthSAML(w, r, parts)
 	case "oauth":
 		if len(parts) < 4 {
 			writeError(w, http.StatusNotFound, "not found")
@@ -122,6 +139,8 @@ func (a *App) handleAuth(w http.ResponseWriter, r *http.Request, parts []string)
 			return
 		}
 		a.authPassword(w, r, parts[3])
+	case "account":
+		a.authAccount(w, r, parts[3:])
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -154,9 +173,18 @@ func (a *App) authSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.store.mu.RLock()
-	defer a.store.mu.RUnlock()
 	merchant := a.store.merchantForUserLocked(user.ID)
-	a.writeAuthJSON(w, http.StatusOK, user, merchant, nil)
+	a.store.mu.RUnlock()
+	a.writeAuthJSON(w, r, http.StatusOK, user, merchant, nil)
+}
+
+func (a *App) authCSRF(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeSafeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	token := a.ensureCSRFCookie(w, r)
+	writeJSON(w, http.StatusOK, map[string]string{"csrf_token": token})
 }
 
 func (a *App) authLogout(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +192,25 @@ func (a *App) authLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	token := sessionTokenFromRequest(r)
+	if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
+		token = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+	}
+	if token != "" {
+		if _, sessionID, err := a.parseAccessToken(token); err == nil && sessionID != "" {
+			a.store.sessionMu.Lock()
+			if sess := a.store.AuthSessions[sessionID]; sess != nil {
+				sess.Revoked = true
+			}
+			a.store.sessionMu.Unlock()
+			a.store.mu.Lock()
+			_ = a.store.saveLocked()
+			a.store.mu.Unlock()
+		}
+	}
 	a.clearSessionCookie(w)
+	a.clearRefreshCookie(w)
+	auditLog("logout", "info", "user logged out", r, "", nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -206,9 +252,9 @@ func (a *App) authRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a.store.mu.Lock()
-	defer a.store.mu.Unlock()
 	for _, u := range a.store.Users {
 		if strings.EqualFold(u.Email, email) {
+			a.store.mu.Unlock()
 			writeError(w, http.StatusConflict, "email already registered")
 			return
 		}
@@ -238,19 +284,113 @@ func (a *App) authRegister(w http.ResponseWriter, r *http.Request) {
 		devCode, sendErr = a.issueAuthCodeLocked(user.ID, email, "email_verify")
 	}
 	if err := a.store.saveLocked(); err != nil {
+		a.store.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	a.store.mu.Unlock()
 	extras := map[string]any{}
 	if exposeAuthCodeInAPI(devCode, sendErr) {
 		extras["dev_code"] = devCode
 	}
-	a.writeAuthJSON(w, http.StatusCreated, user, merchant, extras)
+	a.writeAuthJSON(w, r, http.StatusCreated, user, merchant, extras)
+}
+
+func (a *App) authRegisterBuyer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !registrationEnabled() {
+		writeError(w, http.StatusForbidden, "регистрация временно отключена")
+		return
+	}
+	if !a.rateLimitAuth(w, r) {
+		return
+	}
+	var req struct {
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+		Phone     string `json:"phone"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || req.Password == "" || req.FirstName == "" || req.LastName == "" {
+		writeError(w, http.StatusBadRequest, "email, password, first_name and last_name are required")
+		return
+	}
+	if len(req.Password) < 6 {
+		writeError(w, http.StatusBadRequest, "пароль должен быть не короче 6 символов")
+		return
+	}
+	if !isValidEmail(email) {
+		writeError(w, http.StatusBadRequest, "укажите корректный email")
+		return
+	}
+	phone := normalizePhone(req.Phone)
+	a.store.mu.Lock()
+	now := time.Now().UTC()
+	var user *User
+
+	if byEmail := a.store.findBuyerByEmailLocked(email); byEmail != nil {
+		if !buyerClaimableOnRegister(byEmail) {
+			a.store.mu.Unlock()
+			writeError(w, http.StatusConflict, "email already registered")
+			return
+		}
+		user = byEmail
+	} else if phone != "" {
+		for _, c := range a.store.Users {
+			if c.Role == "buyer" && clientPhoneMatches(c, phone) {
+				user = c
+				break
+			}
+		}
+	}
+
+	if user != nil {
+		if !buyerClaimableOnRegister(user) {
+			a.store.mu.Unlock()
+			writeError(w, http.StatusConflict, "аккаунт с этим телефоном или email уже зарегистрирован — войдите")
+			return
+		}
+		a.store.claimBuyerOnRegisterLocked(user, email, req.Password, req.FirstName, req.LastName, phone)
+	} else {
+		user = &User{
+			ID:            newID(),
+			Email:         email,
+			PasswordHash:  hashPassword(req.Password),
+			Role:          "buyer",
+			FirstName:     strings.TrimSpace(req.FirstName),
+			LastName:      strings.TrimSpace(req.LastName),
+			Phone:         phone,
+			Phones:        normalizeClientPhones(nil, phone),
+			EmailVerified: true,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		a.store.Users[user.ID] = user
+	}
+	if err := a.store.saveLocked(); err != nil {
+		a.store.mu.Unlock()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	a.store.mu.Unlock()
+	a.writeAuthJSON(w, r, http.StatusCreated, user, nil, nil)
 }
 
 func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		writeError(w, http.StatusMethodNotAllowed, "вход только через POST; не передавайте пароль в адресной строке")
+		return
+	}
+	if strings.TrimSpace(r.URL.Query().Get("password")) != "" {
+		writeError(w, http.StatusBadRequest, "пароль в URL не принимается — используйте форму входа")
 		return
 	}
 	if !a.rateLimitAuth(w, r) {
@@ -259,6 +399,7 @@ func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		MFACode  string `json:"mfa_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -278,7 +419,11 @@ func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.mu.RUnlock()
 	if user == nil || user.PasswordHash == "" || !checkPassword(user.PasswordHash, req.Password) {
+		auditLog("login_fail", "warn", "invalid credentials", r, "", map[string]any{"email": email})
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
+		return
+	}
+	if !a.verifyMFAIfRequired(w, r, user, req.MFACode) {
 		return
 	}
 	if upgraded := upgradePasswordHashIfLegacy(user.PasswordHash, req.Password); upgraded != user.PasswordHash {
@@ -286,13 +431,13 @@ func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 		if found := a.store.Users[user.ID]; found != nil {
 			found.PasswordHash = upgraded
 			user.PasswordHash = upgraded
-			if err := a.store.persistLocked(); err != nil {
-				log.Printf("password migration persist failed: %v", err)
-			}
+		}
+		if err := a.store.saveLocked(); err != nil {
+			log.Printf("password upgrade persist failed: %v", err)
 		}
 		a.store.mu.Unlock()
 	}
-	a.writeAuthJSON(w, http.StatusOK, user, merchant, nil)
+	a.writeAuthJSON(w, r, http.StatusOK, user, merchant, nil)
 }
 
 func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
@@ -370,13 +515,14 @@ func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
 			return
 		}
 		a.store.mu.Lock()
-		defer a.store.mu.Unlock()
 		if !a.verifyAuthCodeLocked(user.ID, email, code, "email_verify") {
+			a.store.mu.Unlock()
 			writeError(w, http.StatusBadRequest, "неверный или просроченный код")
 			return
 		}
 		for _, u := range a.store.Users {
 			if u.ID != user.ID && strings.EqualFold(u.Email, email) {
+				a.store.mu.Unlock()
 				writeError(w, http.StatusConflict, "этот email уже используется")
 				return
 			}
@@ -390,10 +536,14 @@ func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
 			merchant.UpdatedAt = user.UpdatedAt
 		}
 		if err := a.store.saveLocked(); err != nil {
+			a.store.mu.Unlock()
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.writeAuthJSON(w, http.StatusOK, user, a.store.merchantForUserLocked(user.ID), nil)
+		merchant := a.store.merchantForUserLocked(user.ID)
+		a.store.mu.Unlock()
+		a.writeAuthJSON(w, r, http.StatusOK, user, merchant, nil)
+		return
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -404,6 +554,9 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 	case "forgot":
 		if r.Method != http.MethodPost {
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if !a.rateLimitSensitiveAuth(w, r) {
 			return
 		}
 		var req struct {
@@ -442,6 +595,9 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		if !a.rateLimitSensitiveAuth(w, r) {
+			return
+		}
 		var req struct {
 			Email       string `json:"email"`
 			Code        string `json:"code"`
@@ -456,8 +612,8 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 			writeError(w, http.StatusBadRequest, "email, code and new_password are required")
 			return
 		}
-		if len(req.NewPassword) < 6 {
-			writeError(w, http.StatusBadRequest, "пароль должен быть не короче 6 символов")
+		if err := validatePasswordPolicy(req.NewPassword); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		a.store.mu.Lock()
@@ -475,10 +631,12 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 		}
 		user.PasswordHash = hashPassword(req.NewPassword)
 		user.UpdatedAt = time.Now().UTC()
+		a.revokeAllSessionsLocked(user.ID)
 		if err := a.store.persistLocked(); err != nil {
 			writeError(w, http.StatusInternalServerError, "не удалось сохранить пароль")
 			return
 		}
+		auditLog("password_reset", "info", "password reset completed", r, user.ID, nil)
 		writeJSON(w, http.StatusOK, map[string]any{"message": "пароль обновлён"})
 	case "change":
 		if r.Method != http.MethodPost {
@@ -574,9 +732,7 @@ func (a *App) oauthStart(w http.ResponseWriter, r *http.Request, provider string
 		return
 	}
 	state := randomHex(16)
-	a.oauthMu.Lock()
-	a.oauthStates[state] = oauthState{Provider: provider, ExpiresAt: time.Now().Add(10 * time.Minute)}
-	a.oauthMu.Unlock()
+	_ = a.shared.oauthSet(state, oauthState{Provider: provider, ExpiresAt: time.Now().Add(10 * time.Minute)}, 10*time.Minute)
 
 	switch provider {
 	case "google":
@@ -771,7 +927,7 @@ func (a *App) oauthTelegram(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	a.writeAuthJSON(w, http.StatusOK, user, merchant, nil)
+	a.writeAuthJSON(w, r, http.StatusOK, user, merchant, nil)
 }
 
 func verifyTelegramAuth(data map[string]string, botToken string) bool {
@@ -927,13 +1083,11 @@ func (a *App) fetchVKProfile(code string) (oauthProfile, error) {
 }
 
 func (a *App) consumeOAuthState(state, provider string) (oauthState, bool) {
-	a.oauthMu.Lock()
-	defer a.oauthMu.Unlock()
-	entry, ok := a.oauthStates[state]
+	entry, ok := a.shared.oauthGet(state)
 	if !ok || entry.Provider != provider || time.Now().After(entry.ExpiresAt) {
 		return oauthState{}, false
 	}
-	delete(a.oauthStates, state)
+	a.shared.oauthDelete(state)
 	return entry, true
 }
 
@@ -1077,9 +1231,7 @@ func (a *App) oauthLinkStart(w http.ResponseWriter, r *http.Request, provider st
 			return
 		}
 		state := randomHex(16)
-		a.oauthMu.Lock()
-		a.oauthStates[state] = oauthState{Provider: provider, UserID: user.ID, ExpiresAt: time.Now().Add(10 * time.Minute)}
-		a.oauthMu.Unlock()
+		_ = a.shared.oauthSet(state, oauthState{Provider: provider, UserID: user.ID, ExpiresAt: time.Now().Add(10 * time.Minute)}, 10*time.Minute)
 		redirectURI := appBaseURL() + "/api/auth/oauth/vk/callback"
 		q := url.Values{}
 		q.Set("client_id", clientID)
@@ -1119,21 +1271,25 @@ func (a *App) oauthUnlink(w http.ResponseWriter, r *http.Request, provider strin
 		return
 	}
 	a.store.mu.Lock()
-	defer a.store.mu.Unlock()
 	found := a.store.Users[user.ID]
 	if found == nil {
+		a.store.mu.Unlock()
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
 	if err := a.clearOAuthProviderLocked(found, provider); err != nil {
+		a.store.mu.Unlock()
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := a.store.saveLocked(); err != nil {
+		a.store.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	a.writeAuthJSON(w, http.StatusOK, found, a.store.merchantForUserLocked(found.ID), nil)
+	merchant := a.store.merchantForUserLocked(found.ID)
+	a.store.mu.Unlock()
+	a.writeAuthJSON(w, r, http.StatusOK, found, merchant, nil)
 }
 
 func (a *App) oauthTelegramLink(w http.ResponseWriter, r *http.Request) {
@@ -1152,21 +1308,25 @@ func (a *App) oauthTelegramLink(w http.ResponseWriter, r *http.Request) {
 		LastName:   req["last_name"],
 	}
 	a.store.mu.Lock()
-	defer a.store.mu.Unlock()
 	found := a.store.Users[user.ID]
 	if found == nil {
+		a.store.mu.Unlock()
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
 	if err := a.setOAuthProviderLocked(found, profile); err != nil {
+		a.store.mu.Unlock()
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	if err := a.store.saveLocked(); err != nil {
+		a.store.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	a.writeAuthJSON(w, http.StatusOK, found, a.store.merchantForUserLocked(found.ID), nil)
+	merchant := a.store.merchantForUserLocked(found.ID)
+	a.store.mu.Unlock()
+	a.writeAuthJSON(w, r, http.StatusOK, found, merchant, nil)
 }
 
 func (a *App) parseTelegramAuthRequest(w http.ResponseWriter, r *http.Request) (map[string]string, bool) {
@@ -1314,4 +1474,124 @@ func (a *App) sendEmail(to, subject, body string) error {
 		auth = smtp.PlainAuth("", user, pass, host)
 	}
 	return smtp.SendMail(addr, auth, from, []string{to}, msg)
+}
+
+func (a *App) authAccount(w http.ResponseWriter, r *http.Request, tail []string) {
+	user, err := a.requireUser(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if isAdmin(user) {
+		writeError(w, http.StatusBadRequest, "администраторов удаляет другой администратор в разделе «Аккаунты»")
+		return
+	}
+	if len(tail) == 0 && r.Method == http.MethodDelete {
+		a.authAccountDelete(w, r, user)
+		return
+	}
+	if len(tail) == 1 && tail[0] == "deactivate" && r.Method == http.MethodPost {
+		a.authAccountDeactivate(w, r, user)
+		return
+	}
+	if len(tail) == 1 && tail[0] == "activate" && r.Method == http.MethodPost {
+		a.authAccountActivate(w, r, user)
+		return
+	}
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+func readAccountPasswordField(r *http.Request) string {
+	defer r.Body.Close()
+	var req struct {
+		Password string `json:"password"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(req.Password)
+}
+
+func (a *App) authAccountDeactivate(w http.ResponseWriter, r *http.Request, user *User) {
+	password := readAccountPasswordField(r)
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	found := a.store.Users[user.ID]
+	if found == nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if found.PasswordHash != "" {
+		if password == "" || !checkPassword(found.PasswordHash, password) {
+			writeError(w, http.StatusUnauthorized, "укажите текущий пароль")
+			return
+		}
+	}
+	if err := a.store.setUserDeactivatedLocked(found.ID, true); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.store.persistLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить данные")
+		return
+	}
+	a.clearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deactivated"})
+}
+
+func (a *App) authAccountActivate(w http.ResponseWriter, r *http.Request, user *User) {
+	readAccountPasswordField(r)
+	a.store.mu.Lock()
+	found := a.store.Users[user.ID]
+	if found == nil {
+		a.store.mu.Unlock()
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err := a.store.setUserDeactivatedLocked(found.ID, false); err != nil {
+		a.store.mu.Unlock()
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.store.persistLocked(); err != nil {
+		a.store.mu.Unlock()
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить данные")
+		return
+	}
+	merchant := a.store.merchantForUserLocked(found.ID)
+	a.store.mu.Unlock()
+	a.writeAuthJSON(w, r, http.StatusOK, found, merchant, nil)
+}
+
+func (a *App) authAccountDelete(w http.ResponseWriter, r *http.Request, user *User) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	found := a.store.Users[user.ID]
+	if found == nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if found.PasswordHash != "" {
+		if req.Password == "" || !checkPassword(found.PasswordHash, req.Password) {
+			writeError(w, http.StatusUnauthorized, "укажите текущий пароль")
+			return
+		}
+	}
+	if err := a.store.deleteUserLocked(found.ID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.store.persistLocked(); err != nil {
+		writeError(w, http.StatusInternalServerError, "не удалось сохранить данные")
+		return
+	}
+	a.clearSessionCookie(w)
+	w.WriteHeader(http.StatusNoContent)
 }

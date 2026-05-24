@@ -1,0 +1,128 @@
+openapi: 3.1.0
+info:
+  title: Installment Go API
+  version: 1.1.0
+  description: HTTP API for installment backoffice (session cookie + CSRF on mutating routes).
+servers:
+  - url: https://www.nomadus.ru
+  - url: http://localhost:8080
+paths:
+  /health:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: OK
+  /health/ready:
+    get:
+      summary: Readiness (Postgres, Redis)
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Degraded
+  /api/search:
+    get:
+      summary: Quick search for command palette (clients + contracts)
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema: { type: string, minLength: 2 }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 8, maximum: 20 }
+  /api/clients:
+    get:
+      summary: List seller clients (or paginated)
+      parameters:
+        - in: query
+          name: paginated
+          schema: { type: string, enum: ["1"] }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: limit
+          schema: { type: integer }
+  /api/contracts:
+    get:
+      summary: List contracts (or paginated; uses contracts_index when ENTITY_INDEX_TABLES=1)
+      parameters:
+        - in: query
+          name: paginated
+          schema: { type: string, enum: ["1"] }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: limit
+          schema: { type: integer }
+        - in: query
+          name: status
+          schema: { type: string }
+  /api/payments:
+    get:
+      summary: List payments (paginated; uses payments_index when ENTITY_INDEX_TABLES=1)
+      parameters:
+        - in: query
+          name: paginated
+          schema: { type: string, enum: ["1"] }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: limit
+          schema: { type: integer }
+  /api/auth/login:
+    post:
+      summary: Login
+  /api/auth/session:
+    get:
+      summary: Current session
+  /api/auth/mfa/setup:
+    post:
+      summary: Generate TOTP secret (authenticated)
+  /api/auth/mfa/enable:
+    post:
+      summary: Enable MFA
+  /api/auth/mfa/disable:
+    post:
+      summary: Disable MFA
+  /api/seller/bootstrap:
+    get:
+      summary: Seller dashboard snapshot (slim by default — recent_* + counts)
+      parameters:
+        - in: query
+          name: slim
+          schema: { type: string, enum: ["0", "1", "false", "true"], default: "1" }
+        - in: query
+          name: days
+          schema: { type: integer, default: 3 }
+        - in: query
+          name: forecast_months
+          schema: { type: integer, default: 6 }
+  /api/events/recent:
+    get:
+      summary: Recent platform events for current user
+      parameters:
+        - in: query
+          name: since
+          schema: { type: string, format: date-time }
+  /api/events/stream:
+    get:
+      summary: SSE stream of events (sellers)
+  /api/merchants/{id}/members:
+    get:
+      summary: List merchant team members
+    post:
+      summary: Invite team member (owner only)
+  /api/stats/overview:
+    get:
+      summary: Seller stats overview
+  /api/subscription:
+    get:
+      summary: Subscription status
+  /api/yookassa/webhook:
+    post:
+      summary: YooKassa webhook

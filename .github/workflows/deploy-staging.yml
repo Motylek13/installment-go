@@ -1,0 +1,46 @@
+name: Deploy staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      remote:
+        description: "Run deploy on VPS via SSH (requires secrets)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Test
+        run: go test ./... -count=1 -timeout 120s
+      - name: Build image
+        run: docker build -t installment-go:staging .
+
+  deploy:
+    needs: build
+    if: ${{ inputs.remote && secrets.DEPLOY_SSH_HOST != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_SSH_HOST }}
+          username: ${{ secrets.DEPLOY_SSH_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            set -euo pipefail
+            cd ${{ secrets.DEPLOY_REPO_DIR || '~/installment-go' }}
+            git fetch origin
+            git pull --ff-only
+            docker compose build app
+            docker compose up -d --remove-orphans
+            curl -fsS http://127.0.0.1:8080/health

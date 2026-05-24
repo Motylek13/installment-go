@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 )
 
@@ -16,12 +17,43 @@ func (s *Store) persistLocked() error {
 	return nil
 }
 
+func (s *Store) saveFileBytesLocked(data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (a *App) persistStoreAsync() {
+	a.persistWG.Add(1)
+	go func() {
+		defer a.persistWG.Done()
+		a.persistMu.Lock()
+		defer a.persistMu.Unlock()
+		a.store.mu.Lock()
+		err := a.store.saveLocked()
+		a.store.mu.Unlock()
+		if err != nil {
+			log.Printf("async persist failed: %v", err)
+		}
+	}()
+}
+
+func (a *App) waitPersistAsync() {
+	a.persistWG.Wait()
+}
+
 func (a *App) runGracefulShutdown(stop context.CancelFunc) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		sig := <-sigCh
 		log.Printf("shutdown signal: %v — flushing store", sig)
+		a.waitPersistAsync()
 		a.store.mu.Lock()
 		if err := a.store.persistLocked(); err != nil {
 			log.Printf("shutdown persist error: %v", err)

@@ -36,15 +36,45 @@ APP_ENV=production
 APP_BASE_URL=https://www.nomadus.ru
 AUTH_DEV_MODE=false
 APP_BIND=127.0.0.1:8080
+TRUSTED_PROXY_IPS=127.0.0.1
 ```
 
-Остальное (`INSTALLMENT_SECRET`, `DATABASE_URL` / `POSTGRES_PASSWORD`, SMTP, `YOOKASSA_*`, OAuth) — как у вас уже настроено, только убедитесь, что секреты не утекли в git.
+Остальное (`INSTALLMENT_SECRET`, `POSTGRES_PASSWORD`, SMTP, `YOOKASSA_*`, OAuth) — как у вас уже настроено, только убедитесь, что секреты не утекли в git.
 
-Перезапуск приложения:
+После hardening (CSRF, refresh-сессии, Argon2id) рекомендуется также:
+
+```env
+YOOKASSA_WEBHOOK_SECRET=<случайная строка из openssl rand -hex 32>
+# Опционально: IP ЮKassa (см. документацию провайдера)
+YOOKASSA_WEBHOOK_IP_ALLOWLIST=
+```
+
+В кабинете ЮKassa для webhook можно передать тот же секрет в заголовке `X-Webhook-Secret` (если провайдер не поддерживает — оставьте проверку только через API + IP allowlist).
+
+## Деплой (обновление кода)
+
+На VPS из каталога репозитория:
 
 ```bash
-cd ~/installment-go   # или ваш путь
-docker compose up -d --build app
+cd ~/installment-go
+bash scripts/deploy-production.sh
+```
+
+С локальной машины (если в `~/.ssh/config` есть `Host installment-vps`):
+
+```bash
+bash scripts/deploy-production.sh --remote
+```
+
+На VPS без git-репозитория скрипт сам выполнит **rsync** исходников, затем `docker compose build/up`. После деплоя: `bash scripts/verify-deployment.sh` (локально) или `VERIFY_PUBLIC_URL=https://www.nomadus.ru bash scripts/verify-deployment.sh`.
+
+Или вручную:
+
+```bash
+cd ~/installment-go
+git pull --ff-only
+docker compose up -d --build
+curl -fsS http://127.0.0.1:8080/health
 ```
 
 ## 4. OAuth (VK / Google)
@@ -71,3 +101,19 @@ Return URL после оплаты формируется из `APP_BASE_URL`, �
 - Тестовая оплата (если включена ЮKassa).
 
 Если что-то редиректит на старый URL — поищите на сервере старый `APP_BASE_URL` в `.env` и в переменных `docker compose` / override-файлах.
+
+## 7. CI deploy (опционально)
+
+- **Deploy production** (`.github/workflows/deploy-production.yml`) — на push в `main`/`master`: `go test`, сборка Docker; при заданных SSH-секретах — `git pull` и `docker compose up` на VPS, проверка `/health/ready`.
+- **Deploy staging** (`.github/workflows/deploy-staging.yml`) — ручной запуск в GitHub Actions.
+
+Секреты репозитория:
+
+| Secret | Назначение |
+|--------|------------|
+| `DEPLOY_SSH_HOST` | IP или hostname VPS |
+| `DEPLOY_SSH_USER` | SSH-пользователь |
+| `DEPLOY_SSH_KEY` | Приватный ключ |
+| `DEPLOY_REPO_DIR` | Каталог на сервере (по умолчанию `~/installment-go`) |
+
+Включите опцию **remote**, чтобы после тестов и сборки образа выполнить `git pull` и `docker compose up` на сервере.

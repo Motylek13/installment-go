@@ -1,20 +1,26 @@
 # Installment Go
 
-Minimal Go monolith for installment accounting. It replaces the first slice of the original Java microservice system with one HTTP service.
+Go monolith for installment accounting (seller backoffice, buyer portal, admin). SPA embedded in `web/`.
 
 ## What Is Included
 
-- User registration and login with HMAC bearer tokens.
-- Merchants and products.
-- Installment contract creation with scoring limit check.
-- Payment schedule generation.
-- Manual payment recording.
-- Overdue detection with a simple daily penalty.
-- Basic overview statistics.
-- PostgreSQL persistence when `DATABASE_URL` is set.
-- File-backed JSON persistence in `data/store.json` as a local fallback.
+- Auth: Argon2id, refresh cookies, CSRF, optional MFA (TOTP), OAuth (Google/VK/Telegram).
+- Roles: seller, buyer, admin.
+- Merchants, products, contracts, schedules, scoring, guarantors, investors.
+- Payments: manual recording and YooKassa (seller + platform subscription).
+- Notifications (upcoming/overdue), stats, earnings, finance module, Excel import/export.
+- Passport OCR via local Docker service (no external image APIs).
+- PostgreSQL (`DATABASE_URL`) or file `data/store.json`.
+- Seller bootstrap: `GET /api/seller/bootstrap` (one request for dashboard data).
+- Events: `GET /api/events/recent`, `GET /api/events/stream` (SSE).
+- Merchant team invites: `GET/POST /api/merchants/{id}/members`.
+- Quick search: `GET /api/search?q=` (command palette ⌘K / Ctrl+K).
+- Health: `/health`, `/health/ready` (Postgres + Redis).
+- Optional scale-out: `ENTITY_INDEX_TABLES=1`, `REDIS_URL` (see `.env.example`).
 
-Deferred for later: OAuth, passport OCR, notifications, files, CRM templates, external payment gateways, Kafka, search, and advanced billing reports.
+See [docs/PRODUCT.md](docs/PRODUCT.md) and [docs/openapi.yaml](docs/openapi.yaml).
+
+**Roadmap:** [docs/ROADMAP.md](docs/ROADMAP.md) — Phase 2 complete; Phase 3 normalized SQL; SAML stub for enterprise SSO.
 
 ## Run
 

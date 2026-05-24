@@ -64,12 +64,16 @@ func (a *App) ensureBootstrapAdmin() {
 		if strings.TrimSpace(found.LastName) == "" {
 			found.LastName = lastName
 		}
-		if adminForceResetPassword() {
+		if adminForceResetPassword() || strings.TrimSpace(found.PasswordHash) == "" {
 			found.PasswordHash = hashPassword(password)
 			found.UpdatedAt = now
-			log.Printf("bootstrap admin: password reset from env for %s (ADMIN_FORCE_RESET_PASSWORD)", email)
+			if adminForceResetPassword() {
+				log.Printf("bootstrap admin: password reset from env for %s (ADMIN_FORCE_RESET_PASSWORD)", email)
+			} else {
+				log.Printf("bootstrap admin: restored password from env for %s (password_hash was missing in store)", email)
+			}
 		} else {
-			log.Printf("bootstrap admin: kept existing password for %s", email)
+			log.Printf("bootstrap admin: kept existing password for %s (чтобы применить ADMIN_PASSWORD из .env: ADMIN_FORCE_RESET_PASSWORD=true и перезапуск app)", email)
 		}
 	}
 	if err := a.store.persistLocked(); err != nil {

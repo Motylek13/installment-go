@@ -59,12 +59,33 @@ func (a *App) subscriptionStatus(user *User) map[string]any {
 	}
 	a.store.mu.RLock()
 	defer a.store.mu.RUnlock()
-	found := a.store.Users[user.ID]
+	return a.store.subscriptionStatusLocked(user)
+}
+
+func (s *Store) subscriptionStatusLocked(user *User) map[string]any {
+	status := map[string]any{
+		"applies":                   subscriptionApplies(user),
+		"active":                    false,
+		"price_rub":                 subscriptionPriceRub,
+		"plan":                      subscriptionPlan,
+		"trial_contracts_limit":     subscriptionTrialLimit,
+		"trial_contracts_used":      0,
+		"trial_contracts_remaining": subscriptionTrialLimit,
+		"paid_until":                nil,
+	}
+	if !subscriptionApplies(user) {
+		status["active"] = true
+		for k, v := range paymentProviderInfo() {
+			status[k] = v
+		}
+		return status
+	}
+	found := s.Users[user.ID]
 	if found == nil {
 		found = user
 	}
 	status["active"] = hasActiveSubscription(found)
-	used := a.store.sellerContractCountLocked(found)
+	used := s.sellerContractCountLocked(found)
 	if found.SubscriptionPaidUntil != nil && found.SubscriptionPaidUntil.After(time.Now().UTC()) {
 		status["paid_until"] = found.SubscriptionPaidUntil
 	}

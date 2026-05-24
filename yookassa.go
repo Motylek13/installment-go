@@ -263,6 +263,9 @@ func (a *App) handleCheckout(w http.ResponseWriter, r *http.Request, parts []str
 }
 
 func (a *App) yookassaWebhook(w http.ResponseWriter, r *http.Request) {
+	if !a.guardYooKassaWebhook(w, r) {
+		return
+	}
 	defer r.Body.Close()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -356,7 +359,25 @@ func (a *App) completeCheckoutPayment(internalID, yookassaID string) error {
 	checkout.Status = "succeeded"
 	checkout.PaidAt = &now
 	checkout.UpdatedAt = now
-	return a.store.saveLocked()
+	notifySellerID := ""
+	notifyPayload := map[string]any{"purpose": checkout.Purpose}
+	if checkout.Purpose == "installment" {
+		if contract := a.store.Contracts[checkout.ContractID]; contract != nil {
+			notifyPayload["contract_id"] = contract.ID
+			notifyPayload["amount"] = checkout.Amount
+			notifyPayload["method"] = "yookassa"
+			if merchant := a.store.Merchants[contract.MerchantID]; merchant != nil {
+				notifySellerID = merchant.UserID
+			}
+		}
+	}
+	if err := a.store.saveLocked(); err != nil {
+		return err
+	}
+	if notifySellerID != "" {
+		a.publishSellerEvent(notifySellerID, "payment.completed", notifyPayload)
+	}
+	return nil
 }
 
 func (s *Store) extendSubscriptionLocked(user *User, months int, now time.Time) {

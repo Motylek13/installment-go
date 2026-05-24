@@ -5,16 +5,23 @@ const titles = {
   investors: "Инвесторы",
   products: "Товары",
   contracts: "Договоры",
+  contractCreate: "Новый договор",
   payments: "Платежи",
   notifications: "Уведомления",
-  clientPortal: "Кабинет клиента",
+  clientPortal: "Мои рассрочки",
   excel: "Excel",
+  finance: "Финансы",
   scoring: "Скоринг",
   accounts: "Аккаунты",
+  supportReports: "Отчёты о проблемах",
+  billing: "Тариф",
   settings: "Настройки",
+  publicView: "Рассрочки",
 };
 
-const ADMIN_PAGES = new Set(["accounts", "settings"]);
+const ADMIN_PAGES = new Set(["accounts", "supportReports", "settings"]);
+/** Пункты меню, недоступные продавцам (только admin / buyer). */
+const SELLER_HIDDEN_NAV = new Set(["accounts", "supportReports", "clientPortal"]);
 const SELLER_PAGES = new Set([
   "dashboard",
   "clients",
@@ -22,16 +29,125 @@ const SELLER_PAGES = new Set([
   "investors",
   "products",
   "contracts",
+  "contractCreate",
   "payments",
   "notifications",
+  "finance",
   "excel",
   "scoring",
+  "billing",
   "settings",
 ]);
 
+const ONBOARDING_DISMISS_KEY = "installment_onboarding_dismissed";
+const NAV_SIMPLE_KEY = "installment_nav_simple";
+const THEME_STORAGE_KEY = "installment_theme";
+
+const COMMAND_PAGES = [
+  { type: "page", label: "Дашборд", page: "dashboard", hint: "Обзор" },
+  { type: "page", label: "Новый договор", page: "contractCreate", hint: "Мастер создания" },
+  { type: "page", label: "Договоры", page: "contracts", hint: "Список договоров" },
+  { type: "page", label: "Клиенты", page: "clients", hint: "База клиентов" },
+  { type: "page", label: "Платежи", page: "payments", hint: "Оплаты" },
+  { type: "page", label: "Уведомления", page: "notifications", hint: "Просрочка" },
+  { type: "page", label: "Тариф", page: "billing", hint: "Подписка" },
+  { type: "page", label: "Настройки", page: "settings", hint: "Аккаунт и 2FA" },
+  { type: "page", label: "Товары", page: "products", hint: "Каталог" },
+  { type: "page", label: "Инвесторы", page: "investors", hint: "Финансы" },
+  { type: "page", label: "Excel", page: "excel", hint: "Импорт" },
+];
+
 const PAGE_STORAGE_KEY = "installment_page";
 
+const SENSITIVE_URL_PARAMS = new Set([
+  "password",
+  "pass",
+  "pwd",
+  "token",
+  "secret",
+  "code",
+  "new_password",
+  "current_password",
+  "secret_key",
+]);
+
+const ALLOWED_URL_PARAMS = new Set([
+  "checkout_id",
+  "purpose",
+  "payment",
+  "oauth",
+  "link",
+  "status",
+  "message",
+]);
+
+const API_ERROR_RU = {
+  "invalid email or password": "Неверный email или пароль",
+  unauthorized: "Неверный email или пароль",
+  "аккаунт деактивирован": "Аккаунт деактивирован",
+  "csrf token required": "Обновите страницу (Ctrl+F5) и повторите загрузку",
+  "invalid csrf token": "Обновите страницу (Ctrl+F5) и повторите загрузку",
+  subscription_required: "Нужен тариф 500 ₽/мес — оформите в разделе «Тариф»",
+};
+
+function translateApiError(message) {
+  const key = String(message || "").trim();
+  if (!key) return "Ошибка запроса";
+  const lower = key.toLowerCase();
+  return API_ERROR_RU[key] || API_ERROR_RU[lower] || key;
+}
+
+function sanitizeURLCredentials() {
+  try {
+    const url = new URL(window.location.href);
+    let dirty = false;
+    let hadPassword = false;
+    SENSITIVE_URL_PARAMS.forEach((key) => {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        dirty = true;
+        if (key === "password" || key === "pass" || key === "pwd") {
+          hadPassword = true;
+        }
+      }
+    });
+    if (hadPassword && url.searchParams.has("email")) {
+      url.searchParams.delete("email");
+      dirty = true;
+    }
+    if (dirty) {
+      const next = url.pathname + url.search + url.hash;
+      window.history.replaceState(null, "", next);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function allowedSearchString() {
+  try {
+    const url = new URL(window.location.href);
+    const out = new URLSearchParams();
+    for (const [key, value] of url.searchParams.entries()) {
+      if (ALLOWED_URL_PARAMS.has(key)) {
+        out.set(key, value);
+      }
+    }
+    const encoded = out.toString();
+    return encoded ? `?${encoded}` : "";
+  } catch {
+    return "";
+  }
+}
+
+sanitizeURLCredentials();
+
+function isDeactivatedUser(user = state.user) {
+  return Boolean(user?.deactivated);
+}
+
 function defaultPageForUser(user) {
+  if (isDeactivatedUser(user)) return "settings";
   if (user?.role === "admin") return "accounts";
   if (user?.role === "buyer") return "clientPortal";
   return "dashboard";
@@ -41,12 +157,17 @@ function isValidPage(page) {
   return Boolean(page && titles[page]);
 }
 
+function isBuyerUser(user = state.user) {
+  return user?.role === "buyer";
+}
+
 function canAccessPage(page, user = state.user) {
   if (!isValidPage(page) || !user) return false;
+  if (isDeactivatedUser(user)) return page === "settings";
   if (user.role === "admin") return ADMIN_PAGES.has(page);
-  if (page === "accounts") return false;
-  if (page === "clientPortal" && user.role !== "buyer") return false;
-  return SELLER_PAGES.has(page) || page === "clientPortal";
+  if (user.role === "buyer") return page === "clientPortal";
+  if (page === "accounts" || page === "clientPortal") return false;
+  return SELLER_PAGES.has(page);
 }
 
 function persistPage(page) {
@@ -55,21 +176,36 @@ function persistPage(page) {
   }
 }
 
+function publicTokenFromLocation() {
+  const hash = window.location.hash.replace(/^#\/?/, "").trim();
+  if (hash.startsWith("public/")) {
+    return hash.slice(7).trim();
+  }
+  return "";
+}
+
 function pageFromLocation() {
   const hash = window.location.hash.replace(/^#\/?/, "").trim();
+  if (hash.startsWith("public/")) {
+    return "publicView";
+  }
   if (isValidPage(hash)) {
     return hash;
   }
   const stored = localStorage.getItem(PAGE_STORAGE_KEY);
+  const user = JSON.parse(localStorage.getItem("installment_user") || "null");
   if (isValidPage(stored)) {
+    if (user?.role === "buyer" && stored !== "clientPortal") {
+      return "clientPortal";
+    }
     return stored;
   }
-  return "dashboard";
+  return user?.role === "buyer" ? "clientPortal" : "dashboard";
 }
 
 function pageURL(page) {
-  const base = window.location.pathname + window.location.search;
-  return isValidPage(page) ? `${base}#/${page}` : base || "/";
+  const base = `${window.location.pathname || "/"}${allowedSearchString()}`;
+  return isValidPage(page) ? `${base}#/${page}` : base;
 }
 
 function syncPageToURL(page) {
@@ -87,17 +223,55 @@ function applyPageToDOM(page) {
   if (titleEl) {
     titleEl.textContent = titles[page] || "Installment Go";
   }
+  const navPage = page === "contractCreate" ? "contracts" : page;
   document.querySelectorAll("#nav button[data-page]").forEach((button) => {
-    button.classList.toggle("active", button.dataset.page === page);
+    button.classList.toggle("active", button.dataset.page === navPage);
   });
   document.querySelectorAll(".page").forEach((section) => {
     section.classList.toggle("active", section.id === `page-${page}`);
   });
 }
 
+const SESSION_IDLE_MS = 30 * 60 * 1000;
+let csrfToken = "";
+let lastActivityAt = Date.now();
+let idleTimer = null;
+
+function touchActivity() {
+  lastActivityAt = Date.now();
+}
+
+function resetIdleTimer() {
+  if (idleTimer) clearTimeout(idleTimer);
+  if (!state.user) return;
+  idleTimer = setTimeout(async () => {
+    if (Date.now() - lastActivityAt < SESSION_IDLE_MS) {
+      resetIdleTimer();
+      return;
+    }
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* ignore */
+    }
+    clearAuthState();
+    showToast("Сессия завершена из‑за неактивности", "warning");
+    renderShell();
+  }, SESSION_IDLE_MS + 1000);
+}
+
+async function ensureCSRF() {
+  try {
+    const data = await fetch("/api/auth/csrf", { credentials: "same-origin" }).then((r) => r.json());
+    csrfToken = data?.csrf_token || "";
+  } catch {
+    csrfToken = "";
+  }
+}
+
 const state = {
   page: pageFromLocation(),
-  token: localStorage.getItem("installment_token") || "",
+  token: "",
   user: JSON.parse(localStorage.getItem("installment_user") || "null"),
   sidebarCollapsed: localStorage.getItem("installment_sidebar_collapsed") === "true",
   selectedContractId: localStorage.getItem("installment_contract") || "",
@@ -105,11 +279,16 @@ const state = {
   platformUsers: [],
   clients: [],
   clientReviews: [],
+  clientProfile: null,
+  selectedClientId: null,
+  clientDataChanges: [],
+  globalClientPending: [],
   clientSearchResults: [],
   merchants: [],
   investors: [],
   investorForecastMonths: 6,
   investorOverview: null,
+  earnings: null,
   products: [],
   contracts: [],
   payments: [],
@@ -126,7 +305,26 @@ const state = {
   emailDevCode: "",
   subscription: null,
   contractInvestorRows: [],
+  contractWizardStep: 1,
+  contractTermsManualMarkup: false,
+  notificationFilter: "all",
+  opsFilter: "today",
+  financeTab: "cash",
+  cashOverview: null,
+  cardOverview: null,
+  dealAnalytics: null,
+  contractMessages: null,
+  supportReports: [],
+  selectedSupportReportId: "",
 };
+
+const CONTRACT_WIZARD_STEPS = [
+  { step: 1, title: "Клиент" },
+  { step: 2, title: "Товар" },
+  { step: 3, title: "Инвесторы" },
+  { step: 4, title: "Условия" },
+  { step: 5, title: "Проверка" },
+];
 
 const $ = (id) => document.getElementById(id);
 
@@ -138,11 +336,100 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+const loadingStack = [];
+
+function renderGlobalLoader() {
+  const loader = $("globalLoader");
+  const progress = $("pageProgress");
+  const count = loadingStack.length;
+  if (progress) {
+    progress.classList.toggle("hidden", count === 0);
+    progress.setAttribute("aria-hidden", count === 0 ? "true" : "false");
+  }
+  if (!loader) return;
+  if (count === 0) {
+    loader.classList.add("hidden");
+    loader.setAttribute("aria-busy", "false");
+    return;
+  }
+  loader.classList.remove("hidden");
+  loader.setAttribute("aria-busy", "true");
+  const text = $("globalLoaderText");
+  if (text) text.textContent = loadingStack[count - 1] || "Загрузка…";
+  const badge = $("globalLoaderCount");
+  if (badge) {
+    if (count > 1) {
+      badge.textContent = `×${count}`;
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+  }
+}
+
+function beginLoading(label = "Загрузка…") {
+  loadingStack.push(label);
+  renderGlobalLoader();
+}
+
+function endLoading() {
+  if (loadingStack.length > 0) loadingStack.pop();
+  renderGlobalLoader();
+}
+
+function clearLoadingStack() {
+  loadingStack.length = 0;
+  renderGlobalLoader();
+}
+
+function setLoadingMessage(label) {
+  if (loadingStack.length > 0) {
+    loadingStack[loadingStack.length - 1] = label;
+  } else {
+    loadingStack.push(label);
+  }
+  renderGlobalLoader();
+}
+
+async function withLoading(label, fn) {
+  beginLoading(label);
+  try {
+    return await fn();
+  } finally {
+    endLoading();
+  }
+}
+
+function setButtonLoading(button, loading) {
+  if (!button) return;
+  if (loading) {
+    if (!button.dataset.loadingActive) {
+      button.dataset.loadingActive = "1";
+      if (!button.querySelector(".btn-label")) {
+        const label = document.createElement("span");
+        label.className = "btn-label";
+        label.textContent = button.textContent;
+        button.textContent = "";
+        button.appendChild(label);
+      }
+    }
+    button.classList.add("is-loading");
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  } else {
+    button.classList.remove("is-loading");
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    delete button.dataset.loadingActive;
+  }
+}
+
 function showToast(message, type = "neutral", durationMs = 3500) {
   const toast = $("toast");
   if (!toast) return;
   toast.textContent = message;
   toast.className = `toast ${type}`;
+  toast.setAttribute("role", "alert");
   toast.classList.remove("hidden");
   /* Поверх любых слоёв и поверх .hidden !important в старых/встроенных браузерах */
   toast.style.setProperty("display", "block", "important");
@@ -184,6 +471,101 @@ function money(value) {
   return formatAmount(value, 2);
 }
 
+/** Кол. 57 «Рассрочка»: на старых данных price иногда = остаток, а не полная сумма. */
+function formatClientEmail(email) {
+  const value = String(email || "").trim();
+  if (!value || value.endsWith("@local") || value.startsWith("client-")) {
+    return "без email (аккаунт не создан)";
+  }
+  return value;
+}
+
+function contractSellingPrice(contract, product) {
+  const down = numberOrZero(contract?.down_payment);
+  const installment = numberOrZero(contract.total_amount);
+  const price = numberOrZero(product?.price);
+  const isRasul = String(contract?.notes || "").includes("Импорт Excel «Расул»");
+  if (isRasul) {
+    if (down > 0 && installment > 0) return down + installment;
+    if (price > 0) return price;
+    return installment;
+  }
+  const term = Math.max(1, numberOrZero(contract?.term_months));
+  const monthly = numberOrZero(contract.monthly_payment);
+  const candidates = [];
+  if (price > 0) candidates.push(price);
+  if (down > 0 && installment > 0) candidates.push(down + installment);
+  if (down > 0 && monthly > 0 && term > 0) candidates.push(down + monthly * term);
+  if (installment > 0 && monthly > 0 && installment >= monthly * 4) {
+    candidates.push(installment);
+  }
+  return candidates.length ? Math.max(...candidates) : 0;
+}
+
+function contractCostMarkupPercent(cost, selling) {
+  const c = numberOrZero(cost);
+  const s = numberOrZero(selling);
+  if (c <= 0 || s <= c) return 0;
+  return Math.round(((s - c) / c) * 10000) / 100;
+}
+
+function contractCostPrice(product) {
+  return numberOrZero(product?.cost);
+}
+
+function contractFinanceCurrency(contract, product) {
+  return contract?.currency || product?.currency || "RUB";
+}
+
+function renderContractFinanceLines(contract, product, { compact = false } = {}) {
+  const currency = contractFinanceCurrency(contract, product);
+  const cost = contractCostPrice(product);
+  const selling = contractSellingPrice(contract, product);
+  const down = numberOrZero(contract.down_payment);
+  const installment = numberOrZero(contract.total_amount);
+  const paid = numberOrZero(contract.total_paid);
+  const remaining = numberOrZero(contract.remaining_amount);
+  const rate = contract.interest_rate ?? 0;
+  const markupOnCost = contractCostMarkupPercent(cost, selling);
+  const displayMarkup = markupOnCost > 0 ? markupOnCost : rate;
+
+  if (compact) {
+    const costBit = cost > 0 ? `себест. ${money(cost)}` : "";
+    return [
+      costBit,
+      `рассрочка ${money(selling)}`,
+      `взнос ${money(down)}`,
+      `к оплате ${money(installment)}`,
+      `остаток ${money(remaining)}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  const row = (label, value, emphasis = false) =>
+    `<div class="row${emphasis ? " emphasis" : ""}"><span class="muted">${label}</span><strong>${money(value)} ${currency}</strong></div>`;
+
+  const rows = [];
+  if (cost > 0) {
+    rows.push(row("Себестоимость (цена)", cost));
+  } else {
+    rows.push(`<div class="row"><span class="muted">Себестоимость (цена)</span><strong class="muted">не указана</strong></div>`);
+  }
+  rows.push(row("Рассрочка (цена с наценкой)", selling));
+  if (displayMarkup > 0) {
+    const hint =
+      markupOnCost > 0 && rate > 0 && Math.abs(markupOnCost - rate) > 0.5
+        ? ` <span class="muted">(на себестоимость; в договоре ${rate}% от тела)</span>`
+        : "";
+    rows.push(`<div class="row"><span class="muted">Наценка к себестоимости</span><strong>${displayMarkup}%</strong>${hint}</div>`);
+  }
+  rows.push(row("Первый взнос", down));
+  rows.push(row("К оплате в рассрочку (после первого взноса)", installment, true));
+  rows.push(row("Оплачено по графику", paid));
+  rows.push(row("Остаток к оплате", remaining, true));
+  return `<div class="contract-finance-lines">${rows.join("")}</div>`;
+}
+
 function moneyInt(value) {
   return formatAmount(value, 0);
 }
@@ -204,6 +586,22 @@ function formData(form) {
 function numberOrZero(value) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** Лимит скоринга в рублях, если поле пустое или 0. */
+const DEFAULT_CREDIT_LIMIT_RUB = 500_000;
+
+function creditLimitOrDefault(value) {
+  const n = numberOrZero(value);
+  return n > 0 ? n : DEFAULT_CREDIT_LIMIT_RUB;
+}
+
+function setDefaultCreditLimitInputs() {
+  document.querySelectorAll('input[name="credit_limit"]').forEach((input) => {
+    if (!String(input.value || "").trim()) {
+      input.value = String(DEFAULT_CREDIT_LIMIT_RUB);
+    }
+  });
 }
 
 function parseDate(value) {
@@ -272,19 +670,55 @@ function pill(status) {
 }
 
 async function api(path, options = {}) {
-  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  const response = await fetch(path, { credentials: "same-origin", ...options, headers });
-  const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!response.ok) {
-    const err = new Error(data?.message || data?.error || `HTTP ${response.status}`);
-    err.code = data?.error;
-    err.status = response.status;
-    err.payload = data;
-    throw err;
+  const { loading, timeoutMs = 120000, ...fetchOptions } = options;
+  const loadingLabel = typeof loading === "string" ? loading : loading ? "Загрузка…" : "";
+  if (loadingLabel) beginLoading(loadingLabel);
+  touchActivity();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    if (!csrfToken && path.startsWith("/api/")) {
+      await ensureCSRF();
+    }
+    const headers = { "Content-Type": "application/json", ...(fetchOptions.headers || {}) };
+    if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const response = await fetch(path, {
+      credentials: "same-origin",
+      ...fetchOptions,
+      headers,
+      signal: controller.signal,
+    });
+    if (response.status === 204) {
+      return null;
+    }
+    const text = await response.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+    if (!response.ok) {
+      const raw = data?.message || data?.error || `HTTP ${response.status}`;
+      const err = new Error(translateApiError(raw));
+      err.code = data?.error;
+      err.status = response.status;
+      err.payload = data;
+      throw err;
+    }
+    return data;
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error("Превышено время ожидания ответа сервера");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (loadingLabel) endLoading();
   }
-  return data;
 }
 
 function platformReady(user = state.user) {
@@ -300,6 +734,9 @@ function applyAuthResponse(response) {
       platformReady: response.platform_ready,
       needsEmailVerification: response.needs_email_verification,
     });
+    if (response.merchant) {
+      state.merchants = [response.merchant];
+    }
     if (response.needs_email_verification) {
       state.pendingVerifyEmail = response.user.pending_email || response.user.email || state.pendingVerifyEmail;
     } else {
@@ -310,7 +747,7 @@ function applyAuthResponse(response) {
 }
 
 function showAuthForm(formId) {
-  ["loginForm", "registerForm", "forgotPasswordForm", "resetPasswordForm"].forEach((id) => {
+  ["loginForm", "registerForm", "clientRegisterForm", "forgotPasswordForm", "resetPasswordForm"].forEach((id) => {
     $(id)?.classList.toggle("hidden", id !== formId);
   });
 }
@@ -345,6 +782,11 @@ function isAdminUser(user = state.user) {
 
 function isSellerUser(user = state.user) {
   return user?.role === "seller";
+}
+
+function buyerDisplayName(user = state.user) {
+  const name = `${user?.first_name || ""} ${user?.last_name || ""}`.trim();
+  return name || user?.email || "Клиент";
 }
 
 function fullAccessSubscription() {
@@ -456,6 +898,11 @@ function renderSubscriptionUI() {
   const meta = $("trialNotificationMeta");
   const panel = $("trialNotificationPanel");
   if (!wrap) return;
+  if (isBuyerUser()) {
+    wrap.classList.add("hidden");
+    panel?.classList.add("hidden");
+    return;
+  }
 
   const isSeller = state.user?.role === "seller";
   const onTrial = platformReady() && isSeller && !sub?.active;
@@ -570,7 +1017,7 @@ function updateTrialRestrictedUI() {
 function handleSubscriptionError(error) {
   if (error.code === "subscription_required" || error.status === 402) {
     showToast(error.message || `Нужен тариф ${subscriptionPriceLabel()}/мес`, "warning");
-    navigate("settings");
+    if (!isBuyerUser()) navigate("settings");
     return true;
   }
   return false;
@@ -578,6 +1025,12 @@ function handleSubscriptionError(error) {
 
 async function checkApi() {
   try {
+    const ready = await api("/health/ready").catch(() => null);
+    if (ready?.status === "ready" || ready?.status === "ok") {
+      $("apiStatus").className = "pill success";
+      $("apiStatus").textContent = "API online";
+      return;
+    }
     await api("/health");
     $("apiStatus").className = "pill success";
     $("apiStatus").textContent = "API online";
@@ -587,12 +1040,48 @@ async function checkApi() {
   }
 }
 
+function flattenClientRow(row) {
+  if (!row) return null;
+  if (row.user && typeof row.user === "object") {
+    return {
+      ...row.user,
+      scope: row.scope,
+      seller_notes: row.seller_notes,
+      global_status: row.global_status,
+    };
+  }
+  return row;
+}
+
+function flattenClientRows(rows) {
+  return (rows || []).map(flattenClientRow).filter(Boolean);
+}
+
+function mergeClientsIntoState(rows) {
+  const flat = flattenClientRows(rows);
+  const byId = new Map((state.clients || []).map((client) => [client.id, client]));
+  flat.forEach((client) => byId.set(client.id, client));
+  state.clients = [...byId.values()];
+  return flat;
+}
+
+function clearAuthState() {
+  state.user = null;
+  state.token = "";
+  localStorage.removeItem("installment_user");
+  localStorage.removeItem("installment_token");
+}
+
 function setAuth(user, token, meta = {}) {
   state.user = user;
   state.token = token || "";
   localStorage.setItem("installment_user", JSON.stringify(user));
-  if (token) localStorage.setItem("installment_token", token);
-  else localStorage.removeItem("installment_token");
+  if (token) {
+    localStorage.setItem("installment_token", token);
+  } else {
+    localStorage.removeItem("installment_token");
+  }
+  resetIdleTimer();
   if (typeof meta.platformReady === "boolean") {
     state.user.platform_ready = meta.platformReady;
   } else {
@@ -604,14 +1093,102 @@ function setAuth(user, token, meta = {}) {
   renderShell();
 }
 
-async function refreshSession() {
+async function refreshSession(options = {}) {
+  const { clearOnFailure = true } = options;
   try {
     const response = await api("/api/auth/session");
     applyAuthResponse(response);
     return response;
   } catch {
-    if (state.token || state.user) logout();
+    if (clearOnFailure && (state.user || state.token)) {
+      state.user = null;
+      state.token = "";
+      localStorage.removeItem("installment_user");
+      localStorage.removeItem("installment_token");
+      renderShell();
+    }
     return null;
+  }
+}
+
+function setLoginFormMessage(message, type = "") {
+  const el = $("loginFormMessage");
+  if (!el) return;
+  if (!message) {
+    el.textContent = "";
+    el.className = "login-form-message hidden";
+    return;
+  }
+  el.textContent = message;
+  el.className = `login-form-message ${type || "warning"}`;
+}
+
+async function finalizeLogin(response) {
+  if (!response?.user) {
+    setLoginFormMessage("Сервер не вернул данные пользователя. Обновите страницу и попробуйте снова.", "danger");
+    showToast("Ошибка входа: пустой ответ сервера", "danger");
+    return;
+  }
+  applyAuthResponse(response);
+  sanitizeURLCredentials();
+  renderShell();
+  if (response.user.deactivated || isDeactivatedUser(response.user)) {
+    navigate("settings", { skipURL: true });
+    renderAccountSettings();
+    setLoginFormMessage("");
+    showToast("Аккаунт деактивирован. Активируйте его в настройках.", "warning", 10000);
+    return;
+  }
+  if (response.needs_email_verification) {
+    renderEmailGate();
+    setLoginFormMessage("Вход выполнен. Подтвердите Gmail в форме ниже.", "success");
+    showToast("Подтвердите Gmail, чтобы открыть кабинет", "warning", 12000);
+    return;
+  }
+  setLoginFormMessage("");
+  markFreshLogin();
+  clearLoadingStack();
+  showToast("Вход выполнен", "success");
+  maybeShowTrialWelcome();
+  if (isAdminUser(response.user)) {
+    navigate("accounts", { skipURL: false, skipDataLoad: true });
+    state.platformUsers = [];
+    state.clientDataChanges = [];
+    state.globalClientPending = [];
+    renderAccounts();
+    renderClientDataModeration();
+    renderGlobalClientModeration();
+    beginLoading("Загрузка аккаунтов…");
+    try {
+      await refreshAdminData({ timeoutMs: 25000 });
+    } catch (error) {
+      showToast(`Аккаунты: ${error.message}`, "warning", 10000);
+    } finally {
+      endLoading();
+    }
+    return;
+  }
+  if (isSellerUser(response.user)) {
+    navigate("dashboard", { skipURL: false, skipDataLoad: true });
+    beginLoading("Загрузка кабинета…");
+    try {
+      await refreshSellerBootstrap({ timeoutMs: 30000 });
+      renderAll();
+      startSellerEventPoll();
+    } catch (error) {
+      showToast(`Кабинет: ${error.message}`, "warning", 10000);
+    } finally {
+      endLoading();
+    }
+    return;
+  }
+  beginLoading("Обновление данных…");
+  try {
+    await refreshAll({ silent: true });
+  } catch (error) {
+    showToast(`Данные кабинета: ${error.message}`, "warning", 10000);
+  } finally {
+    endLoading();
   }
 }
 
@@ -626,14 +1203,21 @@ async function logout() {
   localStorage.removeItem("installment_contract");
   localStorage.removeItem(PAGE_STORAGE_KEY);
   sessionStorage.removeItem("installment_just_logged_in");
-  const landing = `${window.location.pathname}${window.location.search}`;
-  window.location.replace(landing);
+  sanitizeURLCredentials();
+  window.location.replace(window.location.pathname || "/");
 }
 
 const mobileNavMedia = window.matchMedia("(max-width: 1100px)");
 
+const CONTRACTS_PAGE_LIMIT_DESKTOP = 50;
+const CONTRACTS_PAGE_LIMIT_MOBILE = 3;
+
 function isMobileViewport() {
   return mobileNavMedia.matches;
+}
+
+function contractsListPageLimit() {
+  return isMobileViewport() ? CONTRACTS_PAGE_LIMIT_MOBILE : CONTRACTS_PAGE_LIMIT_DESKTOP;
 }
 
 function setMobileNavOpen(open) {
@@ -671,19 +1255,27 @@ function renderShell() {
   const wasAuthenticated = renderShell._wasAuthenticated;
   renderShell._wasAuthenticated = authenticated;
   const ready = authenticated && platformReady(state.user);
+  const buyer = ready && isBuyerUser();
   document.body.classList.toggle("auth-mode", !authenticated);
-  document.body.classList.toggle("sidebar-collapsed", ready && state.sidebarCollapsed && !isMobileViewport());
+  document.body.classList.toggle("buyer-mode", buyer);
+  document.body.classList.toggle("sidebar-collapsed", ready && state.sidebarCollapsed && !isMobileViewport() && !buyer);
   $("toggleSidebarBtn").textContent = state.sidebarCollapsed ? "›" : "‹";
   $("toggleSidebarBtn").setAttribute("aria-label", state.sidebarCollapsed ? "Показать меню" : "Свернуть меню");
-  $("mobileMenuBtn")?.classList.toggle("hidden", !ready);
+  $("mobileMenuBtn")?.classList.toggle("hidden", !ready || buyer);
   if (!ready) closeMobileNav();
-  $("authGate").classList.toggle("hidden", authenticated);
-  $("emailGate").classList.toggle("hidden", !authenticated || ready);
-  $("appContent").classList.toggle("hidden", !ready);
-  $("logoutBtn").classList.toggle("hidden", !authenticated);
-  $("refreshBtn").classList.toggle("hidden", !ready);
+  $("authGate")?.classList.toggle("hidden", authenticated);
+  $("emailGate")?.classList.toggle("hidden", !authenticated || ready);
+  $("appContent")?.classList.toggle("hidden", !ready);
+  $("logoutBtn")?.classList.toggle("hidden", !authenticated);
+  $("refreshBtn")?.classList.toggle("hidden", !ready);
+  const topbarEyebrow = document.querySelector(".topbar-leading .eyebrow");
+  if (topbarEyebrow) {
+    topbarEyebrow.textContent = buyer ? "Личный кабинет" : "Backoffice";
+  }
   $("accountInfo").textContent = authenticated
-    ? `${state.user.first_name} ${state.user.last_name} · ${state.user.role}${ready ? "" : " · email не подтверждён"}`
+    ? buyer
+      ? `${buyerDisplayName()}${ready ? "" : " · подтвердите email"}`
+      : `${state.user.first_name} ${state.user.last_name} · ${state.user.role}${ready ? "" : " · email не подтверждён"}`
     : "Гость";
   if (ready) {
     const admin = isAdminUser();
@@ -691,19 +1283,18 @@ function renderShell() {
       const page = button.dataset.page;
       if (admin) {
         button.classList.toggle("hidden", !ADMIN_PAGES.has(page));
+      } else if (isBuyerUser()) {
+        button.classList.toggle("hidden", page !== "clientPortal");
       } else {
-        button.classList.toggle("hidden", page === "accounts");
-        if (page === "clientPortal") {
-          button.classList.toggle("hidden", state.user.role !== "buyer");
-        }
+        button.classList.toggle("hidden", SELLER_HIDDEN_NAV.has(page));
       }
     });
-    $("trialNotificationWrap")?.classList.toggle("hidden", admin || state.user.role !== "seller");
+    $("trialNotificationWrap")?.classList.toggle("hidden", admin || !isSellerUser());
     if (!canAccessPage(state.page, state.user)) {
       state.page = defaultPageForUser(state.user);
       persistPage(state.page);
     }
-    navigate(state.page);
+    navigate(state.page, { skipDataLoad: true });
     renderSubscriptionUI();
     if ((isSellerUser() || isAdminUser()) && !state.subscription) {
       refreshSubscription().catch(() => {});
@@ -765,6 +1356,12 @@ function renderAccountSettings() {
     $("linkedAccounts").innerHTML = "";
     return;
   }
+  if (isBuyerUser(user)) {
+    $("accountSettings").innerHTML = renderAccountDangerZone(user);
+    $("linkedAccounts").innerHTML = "";
+    bindAccountDangerZone();
+    return;
+  }
   if (isAdminUser()) {
     $("accountSettings").innerHTML = `
     <div class="item">
@@ -788,10 +1385,114 @@ function renderAccountSettings() {
         </button>
       ` : ""}
     </div>
+    ${renderAccountDangerZone(user)}
   `;
   const payBtn = $("paySubscriptionBtn");
   if (payBtn) payBtn.onclick = paySubscription;
+  bindAccountDangerZone();
   renderLinkedAccounts();
+}
+
+function renderAccountDangerZone(user) {
+  if (!user || isAdminUser(user)) return "";
+  if (user.deactivated) {
+    return `
+      <div class="item account-danger-zone">
+        <h3>Аккаунт деактивирован</h3>
+        <p class="muted">Вход и работа с платформой недоступны. Можно снова активировать аккаунт.</p>
+        <button type="button" class="secondary" id="reactivateAccountBtn">Активировать аккаунт</button>
+      </div>
+    `;
+  }
+  return `
+    <div class="item account-danger-zone">
+      <h3>Управление аккаунтом</h3>
+      <p class="muted">Деактивация блокирует вход. Удаление возможно только без договоров и с нулевыми обязательствами по инвесторам.</p>
+      <div class="item-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button type="button" class="secondary" id="deactivateAccountBtn">Деактивировать</button>
+        <button type="button" class="danger" id="deleteAccountBtn">Удалить аккаунт</button>
+      </div>
+    </div>
+  `;
+}
+
+function bindAccountDangerZone() {
+  $("deactivateAccountBtn")?.addEventListener("click", () => selfDeactivateAccount());
+  $("deleteAccountBtn")?.addEventListener("click", () => selfDeleteAccount());
+  $("reactivateAccountBtn")?.addEventListener("click", () => selfReactivateAccount());
+}
+
+async function accountPasswordPrompt(actionLabel) {
+  if (!state.user?.email) return "";
+  const password = window.prompt(`${actionLabel}. Введите текущий пароль:`);
+  if (password === null) return null;
+  if (!String(password).trim()) {
+    showToast("Нужен пароль", "warning");
+    return null;
+  }
+  return String(password);
+}
+
+async function selfDeactivateAccount() {
+  if (!window.confirm("Деактивировать аккаунт? Вход будет заблокирован, данные сохранятся.")) return;
+  const password = await accountPasswordPrompt("Деактивация");
+  if (password === null) return;
+  try {
+    beginLoading("Деактивация…");
+    await api("/api/auth/account/deactivate", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    });
+    localStorage.removeItem("installment_user");
+    localStorage.removeItem("installment_token");
+    state.token = "";
+    state.user = null;
+    state.merchant = null;
+    showToast("Аккаунт деактивирован. Войдите снова, чтобы активировать.", "success", 10000);
+    renderShell();
+  } catch (error) {
+    showToast(error.message, "danger", 8000);
+  } finally {
+    endLoading();
+  }
+}
+
+async function selfReactivateAccount() {
+  try {
+    beginLoading("Активация…");
+    const response = await api("/api/auth/account/activate", { method: "POST", body: "{}" });
+    applyAuthResponse(response);
+    await refreshAll();
+    showToast("Аккаунт снова активен", "success");
+  } catch (error) {
+    showToast(error.message, "danger", 8000);
+  } finally {
+    endLoading();
+  }
+}
+
+async function selfDeleteAccount() {
+  if (!window.confirm("Удалить аккаунт безвозвратно? Это нельзя отменить.")) return;
+  const password = await accountPasswordPrompt("Удаление");
+  if (password === null) return;
+  try {
+    beginLoading("Удаление…");
+    await api("/api/auth/account", {
+      method: "DELETE",
+      body: JSON.stringify({ password }),
+    });
+    localStorage.removeItem("installment_user");
+    localStorage.removeItem("installment_token");
+    state.token = "";
+    state.user = null;
+    state.merchant = null;
+    showToast("Аккаунт удалён", "success");
+    renderShell();
+  } catch (error) {
+    showToast(error.message, "danger", 8000);
+  } finally {
+    endLoading();
+  }
 }
 
 function renderLinkedAccounts() {
@@ -1008,6 +1709,9 @@ function toggleSidebar() {
 
 function navigate(page, options = {}) {
   if (!isValidPage(page)) return;
+  if (state.user && !canAccessPage(page, state.user)) {
+    page = defaultPageForUser(state.user);
+  }
   closeMobileNav();
   state.page = page;
   persistPage(page);
@@ -1015,15 +1719,47 @@ function navigate(page, options = {}) {
     syncPageToURL(page);
   }
   applyPageToDOM(page);
+  if (!options.skipScroll) {
+    window.scrollTo(0, 0);
+  }
   if (page === "settings") {
     renderAccountSettings();
+    renderMfaSettings();
     renderYooKassaSettingsPanel();
   }
-  if (page === "accounts" && isAdminUser()) {
+  if (page === "billing") {
+    renderBillingPage();
+    renderSubscriptionUI();
+  }
+  if (page === "accounts" && isAdminUser() && !options.skipDataLoad) {
     refreshAdminData().catch((error) => showToast(error.message, "danger"));
+  }
+  if (page === "supportReports" && isAdminUser() && !options.skipDataLoad) {
+    loadSupportReports().catch((error) => showToast(translateApiError(error.message), "danger"));
+  }
+  if (page === "contracts" && isSellerUser()) {
+    loadContractsPage(state.contractsPagination?.page || 1).catch((err) =>
+      showToast(translateApiError(err.message), "danger"),
+    );
+  }
+  if (page === "contractCreate" && isSellerUser()) {
+    initContractCreatePage();
   }
   if (page === "investors") {
     loadInvestorAnalytics().catch((error) => showToast(error.message, "danger"));
+  }
+  if (page === "finance") {
+    loadFinanceData().catch((error) => showToast(error.message, "danger"));
+  }
+  if (page === "payments" && isSellerUser()) {
+    loadPaymentsPage(state.paymentsPagination?.page || 1).catch((err) =>
+      showToast(translateApiError(err.message), "danger"),
+    );
+  }
+  if (page === "clients" && isSellerUser()) {
+    loadClientsPage(state.clientsPagination?.page || 1).catch((err) =>
+      showToast(translateApiError(err.message), "danger"),
+    );
   }
 }
 
@@ -1053,15 +1789,175 @@ async function loadInvestorAnalytics() {
   renderContractInvestorRows();
 }
 
-function showContractForm(show) {
-  $("contractCreatePanel").classList.toggle("hidden", !show);
-  $("toggleContractFormBtn").classList.toggle("hidden", show);
-  if (!show) {
-    resetContractForm();
-    return;
-  }
+function initContractCreatePage() {
   resetContractForm();
+  renderGuarantorPhoneInputs([]);
   updateTrialRestrictedUI();
+  setContractWizardStep(1);
+}
+
+function openContractCreatePage() {
+  navigate("contractCreate");
+}
+
+function closeContractCreatePage() {
+  navigate("contracts");
+}
+
+function renderContractWizardSteps() {
+  const nav = $("contractWizardSteps");
+  if (!nav) return;
+  const current = state.contractWizardStep;
+  nav.innerHTML = CONTRACT_WIZARD_STEPS.map(({ step, title }) => {
+    const cls = step === current ? "is-active" : step < current ? "is-done" : "";
+    return `<button type="button" class="wizard-step-btn ${cls}" data-goto-step="${step}" ${step > current ? "disabled" : ""}>${step}. ${title}</button>`;
+  }).join("");
+  nav.querySelectorAll("[data-goto-step]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const target = Number(button.dataset.gotoStep);
+      if (target >= state.contractWizardStep) return;
+      if (target < state.contractWizardStep) {
+        setContractWizardStep(target);
+      }
+    });
+  });
+}
+
+function setContractWizardStep(step) {
+  state.contractWizardStep = Math.max(1, Math.min(CONTRACT_WIZARD_STEPS.length, step));
+  document.querySelectorAll(".contract-wizard-step").forEach((section) => {
+    const n = Number(section.dataset.wizardStep);
+    section.classList.toggle("hidden", n !== state.contractWizardStep);
+  });
+  const backBtn = $("contractWizardBack");
+  const nextBtn = $("contractWizardNext");
+  const submitBtn = $("contractWizardSubmit");
+  if (backBtn) backBtn.classList.toggle("hidden", state.contractWizardStep <= 1);
+  if (nextBtn) nextBtn.classList.toggle("hidden", state.contractWizardStep >= CONTRACT_WIZARD_STEPS.length);
+  if (submitBtn) submitBtn.classList.toggle("hidden", state.contractWizardStep !== CONTRACT_WIZARD_STEPS.length);
+  if (state.contractWizardStep === 3) {
+    updateContractInvestorTotal();
+  }
+  if (state.contractWizardStep === 4) {
+    syncContractTermsFieldHints();
+    renderContractTermPresets();
+    renderContractTermsPreview();
+  }
+  if (state.contractWizardStep === CONTRACT_WIZARD_STEPS.length) {
+    renderContractReviewSummary();
+  }
+  renderContractWizardSteps();
+}
+
+function contractWizardFormData() {
+  const form = $("contractForm");
+  return form ? formData(form) : {};
+}
+
+function validateContractWizardStep(step) {
+  const data = contractWizardFormData();
+  if (step === 1) {
+    const hasClient = Boolean($("contractClient")?.value?.trim());
+    const hasNew =
+      Boolean(data.client_first_name?.trim()) &&
+      Boolean(data.client_last_name?.trim());
+    const hasPhone = Boolean(data.client_phone?.trim());
+    if (hasClient || hasNew) return null;
+    if (hasPhone && data.client_passport?.trim()) return null;
+    return "Выберите клиента из списка или укажите имя, фамилию и телефон (или паспорт) для нового.";
+  }
+  if (step === 2) {
+    const hasProduct = Boolean($("contractProduct")?.value?.trim());
+    const hasAdhoc =
+      Boolean(data.adhoc_product_name?.trim()) && numberOrZero(data.adhoc_product_price) > 0;
+    if (hasProduct || hasAdhoc) return null;
+    return "Выберите товар из каталога или укажите название и цену разового товара.";
+  }
+  if (step === 3) {
+    const rows = collectContractInvestorAllocations();
+    const partial = (state.contractInvestorRows || []).some(
+      (row) => (row.investor_id && !numberOrZero(row.amount)) || (!row.investor_id && numberOrZero(row.amount)),
+    );
+    if (partial) return "Для каждого инвестора укажите и имя, и сумму вложения, либо удалите пустую строку.";
+    return null;
+  }
+  if (step === 4) {
+    if (numberOrZero(data.term_months) < 1) return "Укажите срок рассрочки (месяцев), не меньше 1.";
+    const preview = previewContractTermsLocal();
+    if (preview.error) return preview.error;
+    return null;
+  }
+  return null;
+}
+
+function contractWizardClientLabel(data) {
+  const id = $("contractClient")?.value?.trim();
+  if (id) {
+    const client = state.clients.find((c) => c.id === id) || state.users.find((c) => c.id === id);
+    if (client) return `${client.first_name || ""} ${client.last_name || ""}`.trim();
+  }
+  return `${data.client_first_name || ""} ${data.client_last_name || ""}`.trim() || "—";
+}
+
+function contractWizardProductLabel(data) {
+  const id = $("contractProduct")?.value?.trim();
+  if (id) {
+    const product = state.products.find((p) => p.id === id);
+    if (product) return `${product.name} · ${money(product.price)} ₽`;
+  }
+  if (data.adhoc_product_name?.trim()) {
+    return `${data.adhoc_product_name} · ${money(numberOrZero(data.adhoc_product_price))} ₽`;
+  }
+  return "—";
+}
+
+function renderContractReviewSummary() {
+  const wrap = $("contractReviewSummary");
+  if (!wrap) return;
+  const data = contractWizardFormData();
+  const preview = previewContractTermsLocal();
+  const investors = collectContractInvestorAllocations();
+  const investorLines = investors.length
+    ? investors
+        .map((row) => {
+          const inv = state.investors.find((i) => i.id === row.investor_id);
+          const label = row.income_mode === "fixed_amount" ? `выплата до ${money(row.fixed_income_amount)}` : `доход ${row.income_percent || 100}%`;
+          return `<p>${escapeHtml(inv?.name || shortId(row.investor_id))} — ${money(row.amount)} ₽ · ${label}</p>`;
+        })
+        .join("")
+    : `<p class="muted">Без инвесторов</p>`;
+  wrap.innerHTML = `
+    <div class="review-block">
+      <h4>Клиент</h4>
+      <p><strong>${escapeHtml(contractWizardClientLabel(data))}</strong></p>
+      <p class="muted">${escapeHtml(data.client_phone || "—")} · паспорт ${escapeHtml(data.client_passport || "—")}</p>
+      <p class="muted">${escapeHtml(data.client_address || "")}</p>
+    </div>
+    <div class="review-block">
+      <h4>Товар</h4>
+      <p>${escapeHtml(contractWizardProductLabel(data))}</p>
+    </div>
+    <div class="review-block">
+      <h4>Инвесторы</h4>
+      ${investorLines}
+      <p class="muted">Сумма вложений: ${money((state.contractInvestorRows || []).reduce((s, r) => s + numberOrZero(r.amount), 0))} ₽${
+        contractInvestorFundingSummary().sellerRemainder > 0
+          ? ` · остаток продавца ${money(contractInvestorFundingSummary().sellerRemainder)} ₽`
+          : ""
+      }</p>
+    </div>
+    <div class="review-block">
+      <h4>Условия рассрочки (для этого договора)</h4>
+      <p>Срок: ${data.term_months || "—"} мес. · взнос ${money(numberOrZero(data.down_payment))} ₽ · наценка ${data.interest_rate || 0}%</p>
+      ${
+        preview?.ok
+          ? `<p>К оплате в рассрочку: <strong>${money(preview.total)} ₽</strong> · платёж ~${money(preview.monthly)} ₽/мес.</p>`
+          : `<p class="muted">${escapeHtml(preview?.error || "")}</p>`
+      }
+      <p class="muted">Лимит скоринга: ${money(creditLimitOrDefault(data.credit_limit))} ₽</p>
+      ${data.notes?.trim() ? `<p class="muted">Заметка: ${escapeHtml(data.notes)}</p>` : ""}
+    </div>
+  `;
 }
 
 function resetContractForm() {
@@ -1078,6 +1974,11 @@ function resetContractForm() {
   $("clientPassportIssuedBy").value = "";
   $("clientPassportIssueDate").value = "";
   $("clientAddress").value = "";
+  ["guarantorFirstName", "guarantorLastName", "guarantorPassport", "guarantorPassportIssuedBy", "guarantorPassportIssueDate", "guarantorRegistrationAddress"].forEach((id) => {
+    const el = $(id);
+    if (el) el.value = "";
+  });
+  renderGuarantorPhoneInputs([]);
 
   $("contractProduct").value = "";
   $("contractProductSearch").value = "";
@@ -1092,12 +1993,16 @@ function resetContractForm() {
   state.clientSearchResults = [];
   state.clientSuggestionsExpanded = false;
   state.contractInvestorRows = [];
+  state.contractTermsManualMarkup = false;
 
   renderClientOptions();
   renderProductOptions();
   applySelectedProductTerms();
   renderContractInvestorRows();
   updateContractClientPickerUI();
+  state.contractWizardStep = 1;
+  setContractWizardStep(1);
+  setDefaultCreditLimitInputs();
 }
 
 function clearSelectedContractClient() {
@@ -1128,64 +2033,512 @@ function closeContractDetail() {
   renderSchedule();
 }
 
-async function refreshAdminData() {
-  state.platformUsers = await api("/api/users");
+async function refreshAdminData(options = {}) {
+  const { timeoutMs = 25000 } = options;
+  const [users, changes, globalPending] = await Promise.all([
+    api("/api/users?summary=1", { timeoutMs }),
+    api("/api/admin/client-data-changes?status=pending", { timeoutMs }).catch(() => []),
+    api("/api/admin/global-clients?status=pending", { timeoutMs }).catch(() => []),
+  ]);
+  state.platformUsers = users;
+  state.clientDataChanges = Array.isArray(changes) ? changes : [];
+  state.globalClientPending = Array.isArray(globalPending) ? globalPending : [];
   state.yookassaSettings = null;
   renderAccounts();
+  renderClientDataModeration();
+  renderGlobalClientModeration();
   renderAccountSettings();
   renderYooKassaSettingsPanel();
+  if (state.page === "supportReports") {
+    loadSupportReports({ timeoutMs }).catch(() => {});
+  }
 }
 
-async function refreshAll() {
-  if (!state.user || !platformReady()) return;
-  if (isAdminUser()) {
-    try {
-      await refreshAdminData();
-    } catch (error) {
-      if (error.code === "email_verification_required") {
-        renderShell();
-        return;
-      }
-      throw error;
+function formatBytes(n) {
+  const size = Number(n) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function loadSupportReports(options = {}) {
+  const data = await api("/api/admin/support-reports", { timeoutMs: options.timeoutMs || 25000 });
+  state.supportReports = Array.isArray(data?.items) ? data.items : [];
+  renderSupportReports();
+}
+
+function renderSupportReports() {
+  const list = $("supportReportsList");
+  const detail = $("supportReportDetail");
+  if (!list) return;
+  const items = state.supportReports || [];
+  if (!items.length) {
+    list.className = "list empty";
+    list.textContent = "Пока нет отчётов от пользователей.";
+    if (detail) {
+      detail.className = "empty";
+      detail.textContent = "Выберите отчёт в списке слева.";
     }
     return;
   }
+  list.className = "list";
+  list.innerHTML = items
+    .map((item) => {
+      const when = item.created_at ? new Date(item.created_at).toLocaleString("ru-RU") : "—";
+      const who = escapeHtml(item.user_email || item.user_id || "Гость");
+      const preview = escapeHtml(String(item.message || "").slice(0, 120));
+      const active = state.selectedSupportReportId === item.id ? " active" : "";
+      return `<button type="button" class="item support-report-item${active}" data-support-report-id="${escapeHtml(item.id)}">
+        <div class="item-row"><strong>${when}</strong><span class="pill neutral">${who}</span></div>
+        <p class="muted">${preview}${(item.message || "").length > 120 ? "…" : ""}</p>
+      </button>`;
+    })
+    .join("");
+  list.querySelectorAll("[data-support-report-id]").forEach((button) => {
+    button.addEventListener("click", () => {
+      openSupportReportDetail(button.dataset.supportReportId).catch((err) =>
+        showToast(translateApiError(err.message), "danger"),
+      );
+    });
+  });
+  if (state.selectedSupportReportId) {
+    const current = items.find((item) => item.id === state.selectedSupportReportId);
+    if (current) {
+      renderSupportReportDetail(current);
+      return;
+    }
+  }
+  if (detail) {
+    detail.className = "empty";
+    detail.textContent = "Выберите отчёт в списке слева.";
+  }
+}
+
+async function openSupportReportDetail(reportId) {
+  state.selectedSupportReportId = reportId;
+  const data = await api(`/api/admin/support-reports/${encodeURIComponent(reportId)}`);
+  renderSupportReports();
+  renderSupportReportDetail(data?.report || null);
+}
+
+function renderSupportReportDetail(report) {
+  const detail = $("supportReportDetail");
+  if (!detail) return;
+  if (!report) {
+    detail.className = "empty";
+    detail.textContent = "Отчёт не найден.";
+    return;
+  }
+  detail.className = "item support-report-detail";
+  const when = report.created_at ? new Date(report.created_at).toLocaleString("ru-RU") : "—";
+  detail.innerHTML = `
+    <div class="item-row">
+      <strong>${escapeHtml(when)}</strong>
+      <span class="pill neutral">${escapeHtml(report.user_email || report.user_id || "Гость")}</span>
+    </div>
+    <p><strong>Страница:</strong> ${report.page_url ? `<a href="${escapeHtml(report.page_url)}" target="_blank" rel="noopener">${escapeHtml(report.page_url)}</a>` : "—"}</p>
+    <p><strong>Раздел:</strong> ${escapeHtml(report.app_page || "—")}</p>
+    <p><strong>IP:</strong> ${escapeHtml(report.ip || "—")}</p>
+    <p><strong>User-Agent:</strong> <span class="muted">${escapeHtml(report.user_agent || "—")}</span></p>
+    <p><strong>Описание:</strong></p>
+    <pre class="support-report-message">${escapeHtml(report.message || "")}</pre>
+    <div class="support-report-downloads">
+      <button type="button" class="secondary" data-download-support="${escapeHtml(report.id)}" data-download-kind="har">Скачать HAR (${formatBytes(report.har_size)})</button>
+      <button type="button" class="secondary" data-download-support="${escapeHtml(report.id)}" data-download-kind="attachment">Скачать вложение (${formatBytes(report.attachment_size)})</button>
+    </div>
+  `;
+  detail.querySelectorAll("[data-download-support]").forEach((button) => {
+    button.addEventListener("click", () => {
+      downloadSupportReportFile(button.dataset.downloadSupport, button.dataset.downloadKind).catch((err) =>
+        showToast(translateApiError(err.message), "danger"),
+      );
+    });
+  });
+}
+
+async function downloadSupportReportFile(reportId, kind) {
+  if (!reportId || !kind) return;
+  if (!csrfToken) await ensureCSRF();
+  const headers = {};
+  if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const response = await fetch(`/api/admin/support-reports/${encodeURIComponent(reportId)}/${kind}`, {
+    credentials: "same-origin",
+    headers,
+  });
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const data = await response.json();
+      message = data?.error || data?.message || message;
+    } catch (_) {}
+    throw new Error(message);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match?.[1] || (kind === "har" ? "session.har" : "attachment.bin");
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+async function refreshSellerBootstrap(options = {}) {
+  const { timeoutMs = 30000 } = options;
+  const days = Number($("notificationDays")?.value || 3);
+  const forecastMonths = state.investorForecastMonths || 6;
+  const boot = await api(
+    `/api/seller/bootstrap?slim=1&days=${days}&forecast_months=${forecastMonths}`,
+    { timeoutMs },
+  );
+  state.loadErrors = {};
+  applyBootstrapData(boot);
+  if (boot.subscription) {
+    state.subscription = boot.subscription;
+  }
+  state.contractsListPage = null;
+  state.paymentsListPage = null;
+}
+
+async function refreshBuyerData(options = {}) {
+  const { silent = false } = options;
+  if (!state.user || !platformReady() || !isBuyerUser()) return;
+  if (!silent) beginLoading("Загрузка рассрочек…");
   try {
-    await refreshSubscription();
-    const yookassaSettingsPromise = isSellerUser()
-      ? api("/api/settings/yookassa").catch(() => null)
-      : Promise.resolve(null);
-    const forecastMonths = state.investorForecastMonths || 6;
-    const overviewPromise = !isAdminUser()
-      ? api(`/api/investors/overview?forecast_months=${forecastMonths}`).catch(() => null)
-      : Promise.resolve(null);
-    const [clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, yookassaSettings, investorOverview] = await Promise.all([
-      api("/api/clients"),
-      api("/api/merchants"),
-      api(`/api/investors?forecast_months=${forecastMonths}`),
-      api("/api/products"),
-      api("/api/contracts"),
-      api("/api/payments"),
-      api("/api/stats/overview"),
-      api(`/api/notifications?days=${Number($("notificationDays")?.value || 3)}`),
-      api("/api/client/me").catch(() => ({ contracts: [] })),
-      api("/api/reviews"),
-      yookassaSettingsPromise,
-      overviewPromise,
-    ]);
-    Object.assign(state, { clients, merchants, investors, products, contracts, payments, stats, notifications, clientPortal, clientReviews, users: clients, yookassaSettings, investorOverview });
-    renderAll();
+    state.clientPortal = await api("/api/client/me").catch(() => ({ contracts: [], seller_reviews: [] }));
+    state.subscription = fullAccessSubscription();
+    renderBuyerUI();
   } catch (error) {
     if (error.code === "email_verification_required") {
       renderShell();
       return;
     }
     throw error;
+  } finally {
+    if (!silent) endLoading();
+  }
+}
+
+function renderBuyerUI() {
+  renderClientPortal();
+  if (state.page !== "clientPortal") {
+    navigate("clientPortal", { skipURL: false });
+  } else {
+    applyPageToDOM("clientPortal");
+  }
+}
+
+function applyBootstrapData(boot) {
+  const contracts = boot.contracts || boot.recent_contracts || [];
+  const payments = boot.payments || boot.recent_payments || [];
+  const clientSource =
+    Array.isArray(boot.clients) && boot.clients.length > 0 ? boot.clients : boot.recent_clients || [];
+  const clients = flattenClientRows(clientSource);
+  Object.assign(state, {
+    clients,
+    clientsCount: boot.clients_count ?? clients.length,
+    merchants: boot.merchants || [],
+    investors: boot.investors || [],
+    products: boot.products || [],
+    contracts,
+    payments,
+    stats: boot.stats || {},
+    notifications: boot.notifications || [],
+    clientReviews: boot.reviews || [],
+    users: clients,
+    yookassaSettings: boot.yookassa_settings || null,
+    investorOverview: boot.investor_overview || null,
+    earnings: boot.earnings || null,
+    monthlyAnalytics: boot.monthly_analytics || [],
+    bootstrapSlim: Boolean(boot.slim),
+    clientPortal: { contracts: [] },
+  });
+}
+
+function onboardingSteps() {
+  const merchants = state.merchants || [];
+  const products = state.products || [];
+  const contracts = state.contracts || [];
+  const merchantReady = merchants.some((m) => String(m.name || "").trim().length > 0);
+  return [
+    { id: "merchant", core: true, label: "Настроить магазин", done: merchantReady, page: "merchants" },
+    { id: "product", core: true, label: "Добавить товар или шаблон", done: products.length > 0, page: "products" },
+    { id: "contract", core: true, label: "Создать первый договор", done: contracts.length > 0, page: "contractCreate" },
+    { id: "payment", core: false, label: "Записать платёж", done: (state.payments || []).length > 0, page: "payments" },
+    { id: "yookassa", core: false, label: "Подключить ЮKassa", done: Boolean(state.yookassaSettings?.yookassa_installments_ready), page: "settings" },
+  ];
+}
+
+function updateNavMode() {
+  if (!isSellerUser()) {
+    document.body.classList.remove("nav-simple");
+    return;
+  }
+  const coreDone = onboardingSteps()
+    .filter((s) => s.core)
+    .every((s) => s.done);
+  const dismissed = localStorage.getItem(ONBOARDING_DISMISS_KEY) === "1";
+  document.body.classList.toggle("nav-simple", !coreDone && !dismissed);
+}
+
+function renderOnboarding() {
+  const panel = $("onboardingPanel");
+  const list = $("onboardingChecklist");
+  if (!panel || !list || !isSellerUser()) return;
+  const dismissed = localStorage.getItem(ONBOARDING_DISMISS_KEY) === "1";
+  const steps = onboardingSteps();
+  const allCore = steps.filter((s) => s.core).every((s) => s.done);
+  panel.classList.toggle("hidden", dismissed || allCore);
+  list.innerHTML = steps
+    .map(
+      (step) => `
+      <li class="${step.done ? "done" : ""}">
+        <div><strong>${escapeHtml(step.label)}</strong></div>
+        <button type="button" class="link" data-onboarding-go="${step.page}">${step.done ? "Открыть" : "Перейти"}</button>
+      </li>`,
+    )
+    .join("");
+  list.querySelectorAll("[data-onboarding-go]").forEach((btn) => {
+    btn.addEventListener("click", () => navigate(btn.dataset.onboardingGo));
+  });
+  updateNavMode();
+}
+
+function renderLoadErrorBanners() {
+  document.querySelectorAll(".load-error-banner").forEach((el) => el.remove());
+  const errors = state.loadErrors || {};
+  const keys = Object.keys(errors);
+  if (!keys.length) return;
+  const host = $("page-dashboard");
+  if (!host) return;
+  const banner = document.createElement("div");
+  banner.className = "load-error-banner";
+  banner.setAttribute("role", "alert");
+  banner.textContent = keys.map((k) => `${k}: ${errors[k]}`).join(" · ");
+  host.prepend(banner);
+}
+
+function renderBillingPage() {
+  const box = $("billingSummary");
+  const payBtn = $("billingPayBtn");
+  if (!box) return;
+  const sub = state.subscription;
+  if (!sub?.applies) {
+    box.innerHTML = `<div class="empty">Тариф не требуется для вашей роли</div>`;
+    payBtn?.classList.add("hidden");
+    return;
+  }
+  const active = subscriptionActive();
+  box.innerHTML = `
+    <div class="item">
+      <strong>${active ? "Полный доступ" : "Пробный период"}</strong>
+      <p class="muted">${subscriptionPriceLabel()}/мес · договоров ${sub.trial_contracts_used || 0}/${sub.trial_contracts_limit || 3}</p>
+      ${sub.paid_until ? `<p class="muted">Оплачено до: ${escapeHtml(new Date(sub.paid_until).toLocaleDateString("ru-RU"))}</p>` : ""}
+    </div>`;
+  payBtn?.classList.toggle("hidden", active);
+  if (payBtn && !payBtn.onclick) {
+    payBtn.onclick = paySubscription;
+  }
+}
+
+async function renderMfaSettings() {
+  const box = $("mfaSettings");
+  const form = $("mfaEnableForm");
+  if (!box || (!isSellerUser() && !isAdminUser())) return;
+  const user = state.user;
+  if (!user) {
+    box.innerHTML = `<div class="empty">Войдите в аккаунт</div>`;
+    return;
+  }
+  if (user.mfa_enabled) {
+    form?.classList.add("hidden");
+    box.innerHTML = `
+      <div class="item">
+        <span class="pill success">2FA включена</span>
+        <p class="muted">При входе потребуется код из приложения-аутентификатора.</p>
+        <button type="button" class="danger" id="mfaDisableBtn">Отключить 2FA</button>
+      </div>`;
+    $("mfaDisableBtn")?.addEventListener("click", async () => {
+      const code = window.prompt("Введите текущий код 2FA для отключения:");
+      if (!code) return;
+      const password = await accountPasswordPrompt("Отключение 2FA");
+      if (password === null) return;
+      try {
+        beginLoading("Отключение 2FA…");
+        await api("/api/auth/mfa/disable", {
+          method: "POST",
+          body: JSON.stringify({ code: String(code).trim(), password: password || "" }),
+        });
+        await refreshSession({ clearOnFailure: false });
+        showToast("2FA отключена", "success");
+        renderMfaSettings();
+      } catch (e) {
+        showToast(translateApiError(e.message), "danger");
+      } finally {
+        endLoading();
+      }
+    });
+    return;
+  }
+  box.innerHTML = `
+    <div class="item">
+      <p class="muted">Рекомендуем включить 2FA для защиты кабинета продавца.</p>
+      <button type="button" class="secondary" id="mfaSetupBtn">Настроить 2FA</button>
+    </div>`;
+  form?.classList.add("hidden");
+  $("mfaSetupBtn")?.addEventListener("click", async () => {
+    try {
+      beginLoading("Генерация секрета…");
+      const data = await api("/api/auth/mfa/setup", { method: "POST" });
+      box.innerHTML = `
+        <div class="item">
+          <p>Отсканируйте QR в Google Authenticator или введите секрет:</p>
+          <p class="mfa-secret">${escapeHtml(data.secret || "")}</p>
+          <p class="muted"><a href="${escapeHtml(data.otpauth_url || "#")}" target="_blank" rel="noopener">otpauth:// ссылка</a></p>
+        </div>`;
+      form?.classList.remove("hidden");
+      state._mfaPendingSecret = data.secret;
+    } catch (e) {
+      showToast(translateApiError(e.message), "danger");
+    } finally {
+      endLoading();
+    }
+  });
+}
+
+function startSellerEventPoll() {
+  if (!isSellerUser() || startSellerEventPoll.active) return;
+  startSellerEventPoll.active = true;
+  let since = new Date().toISOString();
+  const tick = async () => {
+    if (!state.user || !isSellerUser()) return;
+    try {
+      const data = await api(`/api/events/recent?since=${encodeURIComponent(since)}`);
+      const events = data.events || [];
+      if (events.length) {
+        since = events[events.length - 1].created_at || since;
+        const paid = events.some((e) => e.type === "payment.completed");
+        if (paid) {
+          showToast("Поступил платёж — данные обновлены", "success");
+          await refreshAll({ silent: true });
+        }
+      }
+    } catch {
+      /* polling optional */
+    }
+  };
+  setInterval(tick, 10000);
+  tick();
+}
+
+async function refreshAll(options = {}) {
+  const { silent = false } = options;
+  if (!state.user) return;
+  if (isDeactivatedUser()) {
+    navigate("settings", { skipURL: true });
+    renderAccountSettings();
+    return;
+  }
+  if (!platformReady()) return;
+  if (isBuyerUser()) {
+    await refreshBuyerData(options);
+    return;
+  }
+  if (!silent) beginLoading("Обновление данных…");
+  try {
+    if (isAdminUser()) {
+      await refreshAdminData();
+      return;
+    }
+    await refreshSellerBootstrap();
+    renderAll();
+    startSellerEventPoll();
+  } catch (error) {
+    if (error.code === "email_verification_required") {
+      renderShell();
+      return;
+    }
+    throw error;
+  } finally {
+    if (!silent) endLoading();
+  }
+}
+
+function monthLabelFromKey(key) {
+  if (!key || !/^\d{4}-\d{2}$/.test(key)) return key || "—";
+  const [y, m] = key.split("-").map(Number);
+  const names = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+  return `${names[m - 1] || m} ${y}`;
+}
+
+function renderEarningsMonthTable(byMonth, emptyText = "Нет начислений") {
+  const rows = (byMonth || []).filter((row) => numberOrZero(row.amount) > 0);
+  if (!rows.length) {
+    return `<p class="muted">${emptyText}</p>`;
+  }
+  return `
+    <div class="table-wrap earnings-month-table">
+      <table>
+        <thead><tr><th>Месяц</th><th>Сумма</th></tr></thead>
+        <tbody>
+          ${rows
+            .map(
+              (row) => `
+            <tr>
+              <td>${escapeHtml(monthLabelFromKey(row.month))}</td>
+              <td><strong>${money(row.amount)} ₽</strong></td>
+            </tr>`,
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function renderSellerEarningsPanels() {
+  const sellerPanel = $("sellerEarningsPanel");
+  const investorsPanel = $("investorsEarningsOverviewPanel");
+  if (!sellerPanel && !investorsPanel) return;
+  const e = state.earnings;
+  if (!e) {
+    sellerPanel && (sellerPanel.innerHTML = `<p class="muted">Загрузка…</p>`);
+    investorsPanel && (investorsPanel.innerHTML = "");
+    return;
+  }
+  if (sellerPanel) {
+    const seller = e.seller || {};
+    sellerPanel.innerHTML = `
+      <h3>Продавец · всего</h3>
+      <p class="earnings-lifetime"><strong>${money(seller.lifetime || 0)} ₽</strong></p>
+      <p class="muted">Наценка и пеня по оплаченным платежам (после доли инвесторов).</p>
+      <h4 class="earnings-subtitle">По месяцам</h4>
+      ${renderEarningsMonthTable(seller.by_month)}
+    `;
+  }
+  if (investorsPanel) {
+    const inv = e.investors || {};
+    investorsPanel.innerHTML = `
+      <h3>Инвесторы · всего</h3>
+      <p class="earnings-lifetime"><strong>${money(inv.lifetime_total || 0)} ₽</strong></p>
+      <p class="muted">Начисленный доход по всем инвесторам (ещё не обязательно выплачен).</p>
+      <h4 class="earnings-subtitle">По месяцам (суммарно)</h4>
+      ${renderEarningsMonthTable(inv.by_month_total)}
+    `;
   }
 }
 
 function renderAll() {
+  if (isBuyerUser()) {
+    renderClientPortal();
+    return;
+  }
+  renderLoadErrorBanners();
+  renderOnboarding();
   renderMetrics();
+  renderSellerEarningsPanels();
   renderUsers();
   renderClientsHint();
   renderMerchants();
@@ -1195,11 +2548,19 @@ function renderAll() {
   renderContracts();
   renderPayments();
   renderNotifications();
+  renderDashboardOpsList();
   renderClientPortal();
   renderScoringClients();
   renderAccountSettings();
+  renderBillingPage();
+  renderMfaSettings();
   renderYooKassaSettingsPanel();
   renderSubscriptionUI();
+  updateNavMode();
+  const themeToggle = $("darkModeToggle");
+  if (themeToggle) {
+    themeToggle.checked = document.documentElement.dataset.theme === "dark";
+  }
 }
 
 function renderYooKassaSettingsPanel() {
@@ -1260,7 +2621,29 @@ function selectedDashboardMonth() {
   return state.dashboardMonth;
 }
 
+function monthMetricsFromServer(key) {
+  const row = (state.monthlyAnalytics || []).find((item) => item.month === key);
+  if (!row) return null;
+  return {
+    cash: numberOrZero(row.cash),
+    investorIncome: numberOrZero(row.investor_income),
+    installmentIncome: numberOrZero(row.installment_income),
+    penaltyIncome: numberOrZero(row.penalty_income),
+    totalIncome: numberOrZero(row.total_income),
+    investorInvested: numberOrZero(row.investor_invested),
+    investorTurnover: numberOrZero(row.investor_turnover),
+    outstanding: numberOrZero(row.outstanding),
+    payments: Number(row.payments) || 0,
+    overduePayments: Number(row.overdue_payments) || 0,
+    activeContracts: Number(row.active_contracts) || 0,
+    newContracts: Number(row.new_contracts) || 0,
+    newClients: Number(row.new_clients) || 0,
+  };
+}
+
 function monthMetrics(key) {
+  const fromServer = monthMetricsFromServer(key);
+  if (fromServer) return fromServer;
   const [year, month] = key.split("-").map(Number);
   const start = new Date(year, month - 1, 1).getTime();
   const end = new Date(year, month, 0, 23, 59, 59, 999).getTime();
@@ -1322,9 +2705,15 @@ function renderMetrics() {
   const previous = monthMetrics(addMonths(selectedMonth, -1));
   const metrics = [
     ["Получено за месяц", current.cash, previous.cash, "payments", true],
-    ["Общий доход", current.totalIncome, previous.totalIncome, "payments", true],
+    [
+      "Ваш заработок",
+      current.installmentIncome + current.penaltyIncome,
+      previous.installmentIncome + previous.penaltyIncome,
+      "payments",
+      true,
+    ],
     ["Доход инвесторов", current.investorIncome, previous.investorIncome, "investors", true],
-    ["Доход рассрочки", current.installmentIncome, previous.installmentIncome, "payments", true],
+    ["Наценка (продавец)", current.installmentIncome, previous.installmentIncome, "payments", true],
     ["В обороте", current.investorTurnover, previous.investorTurnover, "contracts", true],
     ["Вложено инвесторами", current.investorInvested, previous.investorInvested, "investors", true],
     ["Просрочено платежей", current.overduePayments, previous.overduePayments, "notifications", false],
@@ -1337,16 +2726,16 @@ function renderMetrics() {
   $("metrics").innerHTML = metrics
     .map(([label, value, previousValue, page, isMoney]) => {
       const delta = numberOrZero(value) - numberOrZero(previousValue);
+      const display = isMoney ? `${money(value)} ₽` : moneyInt(value);
       return `
-        <button class="metric" data-go="${page}">
+        <button type="button" class="investor-stat-card metric" data-go="${page}">
           <span>${label}</span>
-          <b>${isMoney ? money(value) : moneyInt(value)}</b>
+          <strong>${display}</strong>
           <small class="metric-change ${deltaClass(delta)}">${deltaText(value, previousValue, isMoney)}</small>
         </button>
       `;
     })
     .join("");
-  bindNavigation();
   renderDashboardAnalytics(selectedMonth, current, previous);
 
   $("recentContracts").innerHTML =
@@ -1418,9 +2807,11 @@ function renderDashboardAnalytics(selectedMonth, current, previous) {
     `)
     .join("");
 
+  const sellerLifetime = state.earnings?.seller?.lifetime;
   const breakdown = [
+    ["Ваш доход (продавец)", sellerLifetime != null ? sellerLifetime : current.installmentIncome + current.penaltyIncome, "installment"],
     ["Доход инвесторов", current.investorIncome, "investor"],
-    ["Доход рассрочки", current.installmentIncome, "installment"],
+    ["Наценка в платежах", current.installmentIncome, "installment"],
     ["Пеня", current.penaltyIncome, "penalty"],
   ];
   const totalIncome = Math.max(current.totalIncome, 1);
@@ -1438,6 +2829,513 @@ function renderDashboardAnalytics(selectedMonth, current, previous) {
 
 function clientReviewCount(clientId) {
   return (state.clientReviews || []).filter((review) => review.client_id === clientId).length;
+}
+
+function clientRatingSummary(clientId) {
+  const reviews = (state.clientReviews || []).filter((review) => review.client_id === clientId);
+  if (!reviews.length) return { avg: 0, count: 0, label: "—" };
+  const avg = reviews.reduce((sum, review) => sum + Number(review.rating || 0), 0) / reviews.length;
+  return { avg, count: reviews.length, label: `${avg.toFixed(1)} ★ (${reviews.length})` };
+}
+
+function formatStarRating(value) {
+  const rating = Math.max(0, Math.min(5, Math.round(Number(value) || 0)));
+  return `${"★".repeat(rating)}${"☆".repeat(5 - rating)}`;
+}
+
+function starRatingPickerHTML({ name = "rating", value = 5, required = true, allowZero = false } = {}) {
+  const initial = Math.max(allowZero ? 0 : 1, Math.min(5, Math.round(Number(value) || (allowZero ? 0 : 5))));
+  const reqAttr = required && !allowZero ? "required" : "";
+  return `
+    <label class="star-rating-field">
+      <span class="star-rating-field-label">Оценка</span>
+      <div class="star-rating-picker" data-allow-zero="${allowZero ? "1" : "0"}">
+        <input type="hidden" name="${name}" value="${initial}" ${reqAttr} />
+        <div class="star-rating-stars" role="radiogroup" aria-label="Оценка от 1 до 5">
+          ${[1, 2, 3, 4, 5]
+            .map(
+              (n) =>
+                `<button type="button" class="star-btn${n <= initial ? " active" : ""}" data-star="${n}" aria-label="${n} из 5" aria-pressed="${n <= initial ? "true" : "false"}">${n <= initial ? "★" : "☆"}</button>`,
+            )
+            .join("")}
+        </div>
+        ${allowZero ? `<button type="button" class="star-clear-btn linkish">Без оценки</button>` : ""}
+      </div>
+    </label>`;
+}
+
+function updateStarPickerDisplay(picker, value) {
+  if (!picker) return;
+  const v = Math.max(0, Math.min(5, Math.round(Number(value) || 0)));
+  const input = picker.querySelector('input[type="hidden"]');
+  if (input) input.value = String(v);
+  picker.querySelectorAll(".star-btn").forEach((btn) => {
+    const n = Number(btn.dataset.star);
+    const on = n <= v && v > 0;
+    btn.textContent = on ? "★" : "☆";
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function initStarRatingPickers(root = document) {
+  root.querySelectorAll(".star-rating-picker").forEach((picker) => {
+    if (picker.dataset.bound === "1") return;
+    picker.dataset.bound = "1";
+    const input = picker.querySelector('input[type="hidden"]');
+    const allowZero = picker.dataset.allowZero === "1";
+    const commit = () => updateStarPickerDisplay(picker, Number(input?.value) || 0);
+    picker.querySelectorAll(".star-btn").forEach((btn) => {
+      btn.addEventListener("mouseenter", () => updateStarPickerDisplay(picker, Number(btn.dataset.star)));
+      btn.addEventListener("mouseleave", commit);
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        const n = Number(btn.dataset.star);
+        const current = Number(input?.value) || 0;
+        updateStarPickerDisplay(picker, allowZero && current === n ? 0 : n);
+      });
+    });
+    picker.querySelector(".star-clear-btn")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      updateStarPickerDisplay(picker, 0);
+    });
+    commit();
+  });
+}
+
+function mountClientWallStarRating() {
+  const wrap = $("clientWallStarRating");
+  if (!wrap || wrap.querySelector(".star-rating-picker")) return;
+  wrap.innerHTML = starRatingPickerHTML({ value: 5, allowZero: true });
+  initStarRatingPickers(wrap);
+}
+
+function setStarRatingPickersDisabled(form, disabled) {
+  if (!form) return;
+  form.querySelectorAll(".star-btn, .star-clear-btn, button[type=submit]").forEach((el) => {
+    el.disabled = disabled;
+  });
+}
+
+function formatDateTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString("ru-RU");
+}
+
+function collectClientPhonesFromForm() {
+  return [...document.querySelectorAll("[data-client-phone]")]
+    .map((input) => (input.value || "").trim())
+    .filter(Boolean);
+}
+
+function collectGuarantorPhonesFromForm() {
+  return [...document.querySelectorAll("[data-guarantor-phone]")]
+    .map((input) => (input.value || "").trim())
+    .filter(Boolean);
+}
+
+function renderGuarantorPhoneInputs(phones = []) {
+  const wrap = $("guarantorPhonesWrap");
+  if (!wrap) return;
+  const list = phones.length ? phones : [""];
+  wrap.innerHTML = list
+    .map(
+      (phone, index) => `
+      <label>Телефон ${index + 1}
+        <input data-guarantor-phone type="tel" value="${escapeHtml(phone)}" placeholder="+7..." />
+      </label>
+    `,
+    )
+    .join("");
+}
+
+function renderGuarantorEditPhoneInputs(phones = []) {
+  const wrap = $("guarantorEditPhonesWrap");
+  if (!wrap) return;
+  const list = (phones.length ? phones : [""]).slice(0, 5);
+  wrap.innerHTML = list
+    .map(
+      (phone, index) => `
+      <label>Телефон ${index + 1}
+        <input data-guarantor-phone type="tel" value="${escapeHtml(phone)}" placeholder="+7..." />
+      </label>
+    `,
+    )
+    .join("");
+}
+
+function renderClientPhoneInputs(phones = []) {
+  const wrap = $("clientCardPhonesWrap");
+  if (!wrap) return;
+  const list = phones.length ? phones : [""];
+  wrap.innerHTML = list
+    .map(
+      (phone, index) => `
+      <label>Телефон ${index + 1}
+        <input data-client-phone type="tel" value="${escapeHtml(phone)}" placeholder="+7..." />
+      </label>
+    `,
+    )
+    .join("");
+}
+
+async function openClientCard(id) {
+  try {
+    const profile = await api(`/api/clients/${id}`, { loading: "Карточка клиента…" });
+    state.selectedClientId = id;
+    state.clientProfile = profile;
+    renderClientCardModal();
+    $("clientCardModal")?.classList.remove("hidden");
+  } catch (error) {
+    showToast(error.message, "danger");
+  }
+}
+
+function isPlaceholderClientEmail(email) {
+  const value = String(email || "").trim().toLowerCase();
+  return !value || value.endsWith("@local") || (value.startsWith("client-") && value.includes("@local"));
+}
+
+function fillClientCardForm(client, phones = [], profile = null) {
+  $("clientCardId").value = client.id;
+  $("clientCardFirstName").value = client.first_name || "";
+  $("clientCardLastName").value = client.last_name || "";
+  $("clientCardEmail").value = isPlaceholderClientEmail(client.email) ? "" : client.email || "";
+  $("clientCardPassport").value = client.passport || "";
+  $("clientCardPassportIssuedBy").value = client.passport_issued_by || "";
+  $("clientCardPassportIssueDate").value = client.passport_issue_date || "";
+  $("clientCardRegistrationAddress").value = client.registration_address || "";
+  $("clientCardAddress").value = client.address || "";
+  $("clientCardNotes").value = client.notes || "";
+  const notesEl = $("clientCardSellerNotes");
+  if (notesEl) notesEl.value = profile?.seller_notes || client.seller_notes || "";
+  $("clientWallClientId").value = client.id;
+  renderClientPhoneInputs(phones);
+}
+
+function renderClientCardModal() {
+  const profile = state.clientProfile;
+  if (!profile?.user) return;
+  const client = profile.user;
+  const phones = profile.phones?.length ? profile.phones : client.phones?.length ? client.phones : client.phone ? [client.phone] : [];
+  $("clientCardTitle").textContent = `${client.first_name || ""} ${client.last_name || ""}`.trim() || "Карточка клиента";
+  const pending = profile.pending_change;
+  const pendingBox = $("clientCardPending");
+  if (pendingBox) {
+    if (pending?.status === "pending") {
+      pendingBox.classList.remove("hidden");
+      pendingBox.innerHTML = `<strong>На проверке</strong><p class="muted">Паспорт, прописка и телефоны будут обновлены после подтверждения командой.</p>`;
+    } else {
+      pendingBox.classList.add("hidden");
+      pendingBox.innerHTML = "";
+    }
+  }
+  const avg = profile.avg_rating ?? 0;
+  const count = profile.review_count ?? 0;
+  const shareInput = $("clientShareUrl");
+  if (shareInput) {
+    shareInput.value = profile.share_url || "";
+    shareInput.placeholder = profile.share_url ? "" : "Ссылка создаётся…";
+  }
+  $("clientCardSummary").innerHTML = `
+    ${clientScopeLabel(profile.scope, profile.global_status)}
+    <span class="star-rating">${formatStarRating(Math.round(avg))}</span>
+    <span class="muted">Средняя ${avg.toFixed(1)} · отзывов ${count}</span>
+    <span class="muted">${escapeHtml(formatClientEmail(client.email))}</span>
+  `;
+  const scopeHint = $("clientCardScopeHint");
+  if (scopeHint) {
+    if (profile.scope === "private") {
+      scopeHint.textContent = "Личный клиент: отзывы на стене видите вы; другие продавцы не видят карточку в поиске.";
+    } else if (profile.global_status === "rejected") {
+      scopeHint.textContent = "Заявка в общую базу отклонена — клиент остаётся только в вашей базе, договоры и отзывы доступны вам.";
+    } else if (profile.global_status === "pending") {
+      scopeHint.textContent = "Клиент на проверке для общей базы. До одобрения отзывы видите только вы; договоры оформлять можно.";
+    } else {
+      scopeHint.textContent = "Клиент в общей базе — отзывы и оценки видят все продавцы.";
+    }
+  }
+  const copyShare = () => {
+    const url = $("clientShareUrl")?.value || profile.share_url;
+    if (!url) {
+      showToast("Ссылка ещё не готова — нажмите «Обновить»", "warning");
+      return;
+    }
+    copyText(url);
+  };
+  const copyBtn = $("copyClientShareBtn");
+  if (copyBtn) copyBtn.onclick = copyShare;
+  const refreshBtn = $("clientCardShareRefreshBtn");
+  if (refreshBtn) {
+    refreshBtn.onclick = async () => {
+      try {
+        const data = await api(`/api/clients/${client.id}/share-link`, { method: "POST" });
+        if ($("clientShareUrl")) $("clientShareUrl").value = data.url || "";
+        showToast("Ссылка обновлена", "success");
+      } catch (error) {
+        showToast(error.message, "danger");
+      }
+    };
+  }
+  fillClientCardForm(client, phones, profile);
+  const wall = $("clientCardWall");
+  if (wall) {
+    const reviews = profile.reviews || [];
+    wall.className = reviews.length ? "client-wall list" : "client-wall list empty";
+    wall.innerHTML = reviews.length
+      ? reviews
+          .map(
+            (review) => `
+          <div class="item">
+            <div class="item-row">
+              <strong>${escapeHtml(review.seller_name || "Продавец")}</strong>
+              <span class="star-rating">${formatStarRating(review.rating)}</span>
+            </div>
+            <p class="muted">${escapeHtml(review.merchant_name || "")} · ${formatDateTime(review.created_at)}</p>
+            <p>${escapeHtml(review.text || "Без комментария")}</p>
+          </div>
+        `,
+          )
+          .join("")
+      : "Пока нет отзывов на стене.";
+  }
+  const form = $("clientCardEditForm");
+  if (form) {
+    const locked = !profile.can_edit || (state.subscription?.applies && !subscriptionActive());
+    form.querySelectorAll("input, textarea, button[type=submit]").forEach((el) => {
+      el.disabled = locked;
+    });
+    $("addClientPhoneBtn")?.toggleAttribute("disabled", locked);
+  }
+  const wallLocked = state.subscription?.applies && !subscriptionActive();
+  $("clientWallReviewForm")?.querySelectorAll("input, textarea, button[type=submit]").forEach((el) => {
+    el.disabled = wallLocked;
+  });
+  setStarRatingPickersDisabled($("clientWallReviewForm"), wallLocked);
+}
+
+function renderClientDataModeration() {
+  const wrap = $("clientDataModeration");
+  if (!wrap) return;
+  const changes = state.clientDataChanges || [];
+  const users = state.platformUsers || [];
+  const userName = (id) => {
+    const user = users.find((item) => item.id === id);
+    return user ? `${user.first_name || ""} ${user.last_name || ""}`.trim() || user.email : shortId(id);
+  };
+  wrap.className = changes.length ? "list" : "list empty";
+  wrap.innerHTML = changes.length
+    ? changes
+        .map((change) => {
+          const client = users.find((item) => item.id === change.client_id);
+          const clientLabel = client
+            ? `${client.first_name || ""} ${client.last_name || ""}`.trim() || client.email
+            : shortId(change.client_id);
+          return `
+          <div class="item" data-change-id="${change.id}">
+            <strong>${escapeHtml(clientLabel)}</strong>
+            <p class="muted">Заявка от ${escapeHtml(userName(change.requested_by))} · ${formatDateTime(change.created_at)}</p>
+            <p>Телефоны: ${escapeHtml((change.phones || []).join(", ") || "—")}</p>
+            <p>Паспорт: ${escapeHtml(change.passport || "—")}</p>
+            <p>Прописка: ${escapeHtml(change.registration_address || "—")}</p>
+            <div class="item-actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="primary" data-approve-change="${change.id}">Подтвердить</button>
+              <button type="button" class="secondary" data-reject-change="${change.id}">Отклонить</button>
+            </div>
+          </div>
+        `;
+        })
+        .join("")
+    : "Нет заявок на проверку.";
+  wrap.querySelectorAll("[data-approve-change]").forEach((button) => {
+    button.addEventListener("click", () => moderateClientChange(button.dataset.approveChange, "approve"));
+  });
+  wrap.querySelectorAll("[data-reject-change]").forEach((button) => {
+    button.addEventListener("click", () => moderateClientChange(button.dataset.rejectChange, "reject"));
+  });
+}
+
+function clientScopeLabel(scope, globalStatus) {
+  if (scope === "private") return '<span class="pill scope-pill private">Личный</span>';
+  if (globalStatus === "pending" || scope === "global_pending") {
+    return '<span class="pill scope-pill pending">На проверке</span>';
+  }
+  if (globalStatus === "rejected") return '<span class="pill scope-pill private">Только у вас</span>';
+  return '<span class="pill scope-pill global">Общая база</span>';
+}
+
+function renderSimilarClientsBlock(clientId, similar) {
+  if (!similar?.length) {
+    return '<p class="muted">Похожих записей в базе не найдено.</p>';
+  }
+  const rows = similar
+    .map((hit) => {
+      const c = hit.client || {};
+      const name = `${c.first_name || ""} ${c.last_name || ""}`.trim() || c.email || c.id;
+      return `
+        <label class="similar-client-option">
+          <input type="radio" name="merge_${clientId}" value="${escapeHtml(c.id)}" />
+          <span>
+            <strong>${escapeHtml(name)}</strong>
+            <span class="muted">${escapeHtml((hit.reasons || []).join(", "))}</span><br />
+            <span class="muted">${escapeHtml(c.phone || "")} · паспорт ${escapeHtml(c.passport || "—")}</span>
+          </span>
+        </label>`;
+    })
+    .join("");
+  return `
+    <p class="muted"><strong>Похожие клиенты в базе</strong> — можно объединить с существующей записью:</p>
+    <div class="similar-clients-list">${rows}</div>
+    <label class="similar-client-option">
+      <input type="radio" name="merge_${clientId}" value="" checked />
+      <span>Не объединять — оставить новую заявку отдельно</span>
+    </label>
+    <fieldset class="prefer-data-fieldset">
+      <legend class="muted">Какие данные сохранить при объединении</legend>
+      <label class="scope-option"><input type="radio" name="prefer_${clientId}" value="application" checked /> Из заявки</label>
+      <label class="scope-option"><input type="radio" name="prefer_${clientId}" value="existing" /> Из существующей карточки</label>
+    </fieldset>`;
+}
+
+function renderGlobalClientModeration() {
+  const wrap = $("globalClientModeration");
+  if (!wrap) return;
+  const rows = state.globalClientPending || [];
+  wrap.className = rows.length ? "list" : "list empty";
+  wrap.innerHTML = rows.length
+    ? rows
+        .map(({ verification, client, similar_clients: similar }) => {
+          const name = `${client?.first_name || ""} ${client?.last_name || ""}`.trim() || client?.email;
+          const cid = client?.id || "";
+          return `
+          <div class="item global-client-review" data-global-client="${cid}">
+            <strong>${escapeHtml(name)}</strong>
+            <p class="muted">${escapeHtml(client?.phone || "")} · ${escapeHtml(client?.passport || "")}</p>
+            <p class="muted">${escapeHtml(client?.registration_address || client?.address || "")}</p>
+            <p class="muted">Заявка ${formatDateTime(verification?.submitted_at)}</p>
+            ${renderSimilarClientsBlock(cid, similar)}
+            <div class="item-actions global-client-actions">
+              <button type="button" class="primary" data-verify-global="${cid}" data-action="approve">В общую базу</button>
+              <button type="button" class="secondary" data-verify-global="${cid}" data-action="reject">Только у продавца</button>
+            </div>
+          </div>`;
+        })
+        .join("")
+    : "Нет заявок в общую базу.";
+  wrap.querySelectorAll("[data-verify-global]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const clientId = button.dataset.verifyGlobal;
+      const action = button.dataset.action;
+      const card = wrap.querySelector(`[data-global-client="${clientId}"]`);
+      const mergeInto = card?.querySelector(`input[name="merge_${clientId}"]:checked`)?.value || "";
+      const prefer = card?.querySelector(`input[name="prefer_${clientId}"]:checked`)?.value || "application";
+      try {
+        const note = action === "reject" ? window.prompt("Причина (необязательно)") || "" : "";
+        if (action === "approve" && mergeInto) {
+          const similar = (state.globalClientPending || []).find((r) => r.client?.id === clientId)?.similar_clients || [];
+          const target = similar.find((h) => h.client?.id === mergeInto)?.client;
+          const targetName = target ? `${target.first_name || ""} ${target.last_name || ""}`.trim() : mergeInto;
+          if (!window.confirm(`Объединить заявку с «${targetName}» и добавить в общую базу?`)) {
+            return;
+          }
+        }
+        await api(`/api/admin/global-clients/${clientId}?action=${action}`, {
+          method: "POST",
+          body: JSON.stringify({
+            note,
+            merge_into_client_id: mergeInto,
+            prefer_data_from: prefer,
+          }),
+        });
+        showToast(
+          action === "approve"
+            ? mergeInto
+              ? "Клиенты объединены и добавлены в общую базу"
+              : "Клиент в общей базе"
+            : "Клиент остаётся только у продавца",
+          "success",
+        );
+        await refreshAdminData();
+      } catch (error) {
+        showToast(error.message, "danger");
+      }
+    });
+  });
+}
+
+async function fetchPublic(path) {
+  const response = await fetch(path);
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+async function renderPublicInstallmentView(token) {
+  document.body.classList.add("public-mode");
+  $("authGate")?.classList.add("hidden");
+  $("emailGate")?.classList.add("hidden");
+  $("appContent")?.classList.remove("hidden");
+  document.querySelectorAll(".page").forEach((section) => {
+    section.classList.toggle("active", section.id === "page-publicView");
+  });
+  beginLoading("Загрузка…");
+  try {
+    const data = await fetchPublic(`/api/public/installments/${encodeURIComponent(token)}`);
+    const merchant = data.merchant?.name || "Продавец";
+    $("publicViewTitle").textContent = merchant;
+    const hintEl = $("publicViewHint");
+    if (hintEl) {
+      hintEl.textContent = data.register_hint || "";
+      hintEl.classList.toggle("hidden", !data.register_hint);
+    }
+    const summary = data.summary || {};
+    $("publicViewSummary").innerHTML = `
+      <div class="public-stat"><span class="public-stat-label">Договоров</span><strong>${summary.contracts_count || 0}</strong></div>
+      <div class="public-stat"><span class="public-stat-label">Оплачено</span><strong>${money(summary.total_paid)}</strong></div>
+      <div class="public-stat"><span class="public-stat-label">Остаток</span><strong>${money(summary.total_remaining)}</strong></div>
+    `;
+    const contracts = data.contracts || [];
+    $("publicViewContracts").innerHTML = contracts.length
+      ? contracts
+          .map(({ contract, product, schedule }) => {
+            const next = (schedule || []).find((item) => item.status !== "paid");
+            const nextDue = next ? next.total_amount + next.penalty_amount - next.paid_amount : 0;
+            return `
+            <article class="public-contract-card">
+              <div class="public-contract-head">
+                <strong>${escapeHtml(contract.number)}</strong>
+                ${pill(contract.status)}
+              </div>
+              <p class="public-contract-product">${escapeHtml(product?.name || "—")}</p>
+              <p class="muted">${renderContractFinanceLines(contract, product, { compact: true })}</p>
+              <p class="muted">След. платёж: ${next ? `<b>${escapeHtml(next.due_date)}</b> · ${money(nextDue)}` : "нет"}</p>
+            </article>`;
+          })
+          .join("")
+      : '<div class="empty">Нет договоров у этого продавца.</div>';
+  } catch (error) {
+    $("publicViewContracts").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  } finally {
+    endLoading();
+  }
+}
+
+async function moderateClientChange(changeId, action) {
+  try {
+    const note = action === "reject" ? window.prompt("Причина отклонения (необязательно)") || "" : "";
+    await api(`/api/admin/client-data-changes/${changeId}?action=${action}`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    });
+    showToast(action === "approve" ? "Данные клиента применены" : "Заявка отклонена", "success");
+    await refreshAdminData();
+  } catch (error) {
+    showToast(error.message, "danger");
+  }
 }
 
 function contractReview(contractId) {
@@ -1458,22 +3356,46 @@ function randomPassword(length = 12) {
   return out;
 }
 
+function userDeleteBlockReason(user) {
+  if (!user) return "пользователь не найден";
+  if (user.deletable === true) return "";
+  if (user.delete_block_reason) return String(user.delete_block_reason);
+  if (user.deletable === false) return "удаление недоступно";
+  return "";
+}
+
 function renderAccounts() {
   const wrap = $("accountsTable");
   if (!wrap) return;
+  const selfId = state.user?.id;
   const rows = (state.platformUsers || []).map(
-    (user) => `
+    (user) => {
+      const block = userDeleteBlockReason(user);
+      const isSelf = user.id === selfId;
+      const statusPill = user.deactivated
+        ? '<span class="pill warning">деактивирован</span>'
+        : '<span class="pill success">активен</span>';
+      return `
     <div class="item" data-account-id="${user.id}">
       <strong>${escapeHtml(user.first_name || "")} ${escapeHtml(user.last_name || "")}</strong>
       <div class="muted">${escapeHtml(user.email || "-")} · ${roleLabel(user.role)}</div>
-      <div>${user.email_verified ? '<span class="pill success">email ok</span>' : '<span class="pill warning">email не подтверждён</span>'}</div>
+      <div>${user.email_verified ? '<span class="pill success">email ok</span>' : '<span class="pill warning">email не подтверждён</span>'} ${statusPill}</div>
+      ${block ? `<p class="muted account-delete-hint">Удаление: ${escapeHtml(block)}</p>` : ""}
       <div class="item-actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
-        <select data-account-role="${user.id}" class="secondary">
+        <select data-account-role="${user.id}" class="secondary" ${user.deactivated ? "disabled" : ""}>
           <option value="seller" ${user.role === "seller" ? "selected" : ""}>Продавец</option>
           <option value="buyer" ${user.role === "buyer" ? "selected" : ""}>Покупатель</option>
           <option value="admin" ${user.role === "admin" ? "selected" : ""}>Админ</option>
         </select>
         <button type="button" class="secondary" data-account-save="${user.id}">Сохранить роль</button>
+        ${
+          user.deactivated
+            ? `<button type="button" class="secondary" data-account-activate="${user.id}">Активировать</button>`
+            : `<button type="button" class="secondary" data-account-deactivate="${user.id}" ${isSelf ? "disabled title=\"Используйте настройки аккаунта\"" : ""}>Деактивировать</button>`
+        }
+        <button type="button" class="danger${block ? " account-delete-blocked" : ""}" data-account-delete="${user.id}" title="${
+          isSelf ? "Нельзя удалить себя здесь" : block ? `Нельзя удалить: ${escapeHtml(block)}` : "Удалить аккаунт навсегда"
+        }">Удалить</button>
       </div>
       <div class="item-actions account-password-row" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
         <label style="flex:1;min-width:180px;margin:0">
@@ -1486,7 +3408,8 @@ function renderAccounts() {
         <button type="button" class="primary" data-account-reset-pass="${user.id}">Сбросить пароль</button>
       </div>
     </div>
-  `,
+`;
+    },
   );
   wrap.className = rows.length ? "list" : "list empty";
   wrap.innerHTML = rows.length ? rows.join("") : "Пользователей пока нет.";
@@ -1544,6 +3467,60 @@ function renderAccounts() {
       }
     });
   });
+  wrap.querySelectorAll("[data-account-deactivate]").forEach((button) => {
+    button.addEventListener("click", () => patchAccountActive(button.dataset.accountDeactivate, true));
+  });
+  wrap.querySelectorAll("[data-account-activate]").forEach((button) => {
+    button.addEventListener("click", () => patchAccountActive(button.dataset.accountActivate, false));
+  });
+  wrap.querySelectorAll("[data-account-delete]").forEach((button) => {
+    button.addEventListener("click", () => adminDeleteAccount(button.dataset.accountDelete));
+  });
+}
+
+async function patchAccountActive(userId, deactivate) {
+  const user = (state.platformUsers || []).find((entry) => entry.id === userId);
+  const label = user?.email || userId;
+  const verb = deactivate ? "деактивировать" : "активировать";
+  if (!window.confirm(`${deactivate ? "Деактивировать" : "Активировать"} аккаунт ${label}?`)) return;
+  try {
+    beginLoading(deactivate ? "Деактивация…" : "Активация…");
+    await api(`/api/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ deactivated: deactivate }),
+    });
+    showToast(deactivate ? "Аккаунт деактивирован" : "Аккаунт активирован", "success");
+    await refreshAdminData();
+  } catch (error) {
+    showToast(error.message, "danger", 8000);
+  } finally {
+    endLoading();
+  }
+}
+
+async function adminDeleteAccount(userId) {
+  if (userId === state.user?.id) {
+    showToast("Свой аккаунт удаляйте в настройках", "warning");
+    return;
+  }
+  const user = (state.platformUsers || []).find((entry) => entry.id === userId);
+  const block = userDeleteBlockReason(user);
+  if (block) {
+    showToast(`Нельзя удалить: ${block}`, "warning", 8000);
+    return;
+  }
+  const label = user?.email || userId;
+  if (!window.confirm(`Удалить аккаунт ${label} безвозвратно? Все данные магазина без договоров будут стёрты.`)) return;
+  try {
+    beginLoading("Удаление…");
+    await api(`/api/users/${userId}`, { method: "DELETE" });
+    showToast("Аккаунт удалён", "success");
+    await refreshAdminData();
+  } catch (error) {
+    showToast(error.message, "danger", 8000);
+  } finally {
+    endLoading();
+  }
 }
 
 function bindCreateAccountForm() {
@@ -1583,29 +3560,74 @@ function bindCreateAccountForm() {
   });
 }
 
+function clientsForListView() {
+  return state.clientsListPage ?? state.clients;
+}
+
+async function loadClientsPage(page = 1) {
+  if (!isSellerUser() || !platformReady()) return;
+  const limit = state.clientsPagination?.limit || 50;
+  const data = await api(`/api/clients?paginated=1&page=${page}&limit=${limit}`);
+  if (data && Array.isArray(data.items)) {
+    state.clientsListPage = mergeClientsIntoState(data.items);
+    state.clientsPagination = {
+      page: data.page || page,
+      limit: data.limit || limit,
+      total: data.total || 0,
+    };
+  } else if (Array.isArray(data)) {
+    state.clientsListPage = mergeClientsIntoState(data);
+    state.clientsPagination = { page: 1, limit: data.length, total: data.length };
+  }
+  renderUsers();
+  renderClientsPagination();
+}
+
+function renderClientsPagination() {
+  const box = $("clientsPagination");
+  const p = state.clientsPagination;
+  if (!box || !state.clientsListPage || !p?.total) {
+    box?.classList.add("hidden");
+    return;
+  }
+  const pages = Math.max(1, Math.ceil(p.total / p.limit));
+  box.classList.remove("hidden");
+  $("clientsPageInfo").textContent = `Стр. ${p.page} из ${pages} · всего ${p.total}`;
+  const prev = $("clientsPrevPage");
+  const next = $("clientsNextPage");
+  if (prev) prev.disabled = p.page <= 1;
+  if (next) next.disabled = p.page >= pages;
+}
+
 function renderUsers() {
   renderClientOptions();
   $("usersTable").innerHTML = table(
-    ["Имя", "Email", "Телефон", "Паспорт", "Адрес", "Отзывы", "Действие"],
-    state.clients.map((client) => [
-      `${client.first_name} ${client.last_name}`,
-      client.email,
-      client.phone || "-",
-      client.passport || "-",
-      client.address || "-",
-      clientReviewCount(client.id),
-      `<button data-edit-client="${client.id}" class="secondary">Редактировать</button>`,
-    ]),
+    ["Имя", "База", "Телефоны", "Рейтинг", "Действие"],
+    clientsForListView().map((client) => {
+      const phones = (client.phones?.length ? client.phones : client.phone ? [client.phone] : []).join(", ") || "-";
+      return [
+        `${client.first_name} ${client.last_name}`,
+        clientScopeLabel(client.scope, client.global_status),
+        phones,
+        clientRatingSummary(client.id).label,
+        `<button data-open-client="${client.id}" class="secondary">Карточка</button>`,
+      ];
+    }),
     "Клиентов пока нет.",
   );
   bindEditButtons();
+  document.querySelectorAll("[data-open-client]").forEach((button) => {
+    button.onclick = () => openClientCard(button.dataset.openClient);
+  });
 }
 
 function renderClientsHint() {
   const hint = $("clientsHint");
-  if (hint) {
-    hint.textContent = "Здесь только ваши клиенты — те, кому вы уже продавали в рассрочку. Общую базу можно искать только при создании договора.";
-  }
+  if (!hint) return;
+  const total = state.clientsPagination?.total || state.clientsCount;
+  const base =
+    "Здесь только ваши клиенты — те, кому вы уже продавали в рассрочку. Откройте карточку для редактирования, отзывов (0–5★) и стены.";
+  hint.textContent = total ? `${base} Всего: ${total}.` : base;
 }
 
 function renderClientOptions() {
@@ -1625,7 +3647,7 @@ function renderClientOptions() {
         .map((client) => `
           <button type="button" class="suggestion ${client.id === $("contractClient").value ? "active" : ""}" data-select-client="${client.id}">
             <strong>${client.first_name} ${client.last_name}</strong><br>
-            <span class="muted">${client.phone || "-"} · ${client.passport || "паспорт не указан"} · отзывов: ${clientReviewCount(client.id)}</span>
+            <span class="muted">${client.phone || "-"} · ${client.passport || "паспорт не указан"} · отзывов: ${clientReviewCount(client.id)}${client.scope === "global" || client.global_status === "verified" ? " · общая база" : ""}</span>
           </button>
         `)
         .join("") +
@@ -1703,14 +3725,72 @@ function renderMerchants() {
   bindEditButtons();
 }
 
+function investorById(id) {
+  return state.investors.find((item) => item.id === id);
+}
+
+function investorUsesFixedIncome(investor) {
+  return (investor?.income_mode || "profit_percent") === "fixed_amount";
+}
+
+function syncInvestorIncomeModeForm(form, mode) {
+  if (!form) return;
+  const fixed = mode === "fixed_amount";
+  const percentWrap = form.querySelector("#investorFormPercentWrap, #editInvestorPercentWrap");
+  const fixedWrap = form.querySelector("#investorFormFixedWrap, #editInvestorFixedWrap");
+  percentWrap?.classList.toggle("hidden", fixed);
+  fixedWrap?.classList.toggle("hidden", !fixed);
+  form.querySelectorAll('input[name="income_mode"]').forEach((input) => {
+    input.checked = input.value === mode;
+  });
+}
+
+function applyInvestorDefaultsToContractRow(idx) {
+  const row = state.contractInvestorRows[idx];
+  if (!row) return;
+  const investor = investorById(row.investor_id);
+  if (!investor) return;
+  if (investorUsesFixedIncome(investor)) {
+    row.income_mode = "fixed_amount";
+    row.fixed_income_amount = investor.fixed_income_amount || 0;
+    row.income_percent = "";
+  } else {
+    row.income_mode = "profit_percent";
+    row.income_percent = investor.default_income_percent ?? 100;
+    row.fixed_income_amount = "";
+  }
+}
+
+function contractInvestorIncomeFields(row, idx) {
+  const investor = investorById(row.investor_id);
+  const fixed = row.income_mode === "fixed_amount" || (investor && investorUsesFixedIncome(investor));
+  if (fixed) {
+    const amount = row.fixed_income_amount ?? investor?.fixed_income_amount ?? 0;
+    return `
+      <label>Потолок выплаты, ₽
+        <input data-investor-fixed="${idx}" type="number" step="0.01" min="0" value="${amount}" disabled title="Потолок выплаты инвестору по договору; наценка сверх — продавцу" />
+      </label>`;
+  }
+  const pct = row.income_percent ?? investor?.default_income_percent ?? 100;
+  return `
+    <label>Доля прибыли, %
+      <div class="item-row">
+        <input data-investor-income="${idx}" type="number" step="0.01" min="0" max="100" value="${pct}" title="Процент наценки инвестору" />
+        <button type="button" class="secondary" data-remove-investor="${idx}" title="Удалить">×</button>
+      </div>
+    </label>`;
+}
+
 function contractInvestorOptions(selectedId) {
   return (
     `<option value="">— выберите —</option>` +
     state.investors
-      .map(
-        (investor) =>
-          `<option value="${investor.id}" ${investor.id === selectedId ? "selected" : ""}>${investor.name} · баланс ${money(investor.balance)}</option>`,
-      )
+      .map((investor) => {
+        const mode = investorUsesFixedIncome(investor)
+          ? `выплата до ${money(investor.fixed_income_amount)}`
+          : `${investor.default_income_percent ?? 100}%`;
+        return `<option value="${investor.id}" ${investor.id === selectedId ? "selected" : ""}>${investor.name} · ${mode} · баланс ${money(investor.balance)}</option>`;
+      })
       .join("")
   );
 }
@@ -1718,19 +3798,142 @@ function contractInvestorOptions(selectedId) {
 function estimateContractPrincipal() {
   const product = selectedContractProduct();
   const adhocPrice = numberOrZero(document.querySelector('[name="adhoc_product_price"]')?.value);
-  const price = product?.price ?? adhocPrice;
+  const price = numberOrZero(product?.price) || adhocPrice;
   const down = numberOrZero($("contractDownPayment")?.value);
   if (!price || down >= price) return 0;
   return price - down;
 }
 
+function investorFundCap(investorId) {
+  const investor = investorById(investorId);
+  return Math.max(0, numberOrZero(investor?.balance));
+}
+
+function contractInvestorAllocatedExcept(idx) {
+  return (state.contractInvestorRows || []).reduce(
+    (sum, row, i) => (i === idx ? sum : sum + numberOrZero(row.amount)),
+    0,
+  );
+}
+
+function contractInvestorFundingSummary() {
+  const principal = estimateContractPrincipal();
+  const allocated = (state.contractInvestorRows || []).reduce((sum, row) => sum + numberOrZero(row.amount), 0);
+  return {
+    principal,
+    allocated,
+    sellerRemainder: principal > 0 ? Math.max(0, principal - allocated) : 0,
+  };
+}
+
+function fillContractInvestorAmount(idx, mode) {
+  const row = state.contractInvestorRows[idx];
+  if (!row) return;
+  if (!row.investor_id) {
+    showToast("Сначала выберите инвестора", "warning");
+    return;
+  }
+  const { principal } = contractInvestorFundingSummary();
+  if (principal <= 0) {
+    showToast(
+      "Укажите товар и цену (шаг 2). Тело рассрочки — цена минус первый взнос (на шаге 4, если ещё не задан — считается без взноса).",
+      "warning",
+    );
+    return;
+  }
+  const cap = investorFundCap(row.investor_id);
+  const room = Math.max(0, principal - contractInvestorAllocatedExcept(idx));
+
+  if (mode === "full") {
+    const amount = Math.min(cap, room);
+    if (amount <= 0) {
+      showToast(
+        cap <= 0 ? "На счёте инвестора нет свободных средств" : "Тело рассрочки уже покрыто в других строках",
+        "warning",
+      );
+      return;
+    }
+    row.amount = amount;
+    renderContractInvestorRows();
+    const rest = contractInvestorFundingSummary().sellerRemainder;
+    if (rest > 0) {
+      showToast(`Вложено ${money(amount)} ₽. Остаток ${money(rest)} ₽ — за счёт продавца.`, "info");
+    } else if (amount < cap) {
+      showToast(`Вложено ${money(amount)} ₽ — всё тело рассрочки покрыто.`, "success");
+    } else {
+      showToast(`Вложено ${money(amount)} ₽ с баланса инвестора.`, "success");
+    }
+    return;
+  }
+
+  if (mode === "half") {
+    const half = Math.round(principal / 2);
+    row.amount = Math.min(cap, half, room);
+    let otherIdx = state.contractInvestorRows.findIndex(
+      (r, i) => i !== idx && r.investor_id && r.investor_id !== row.investor_id,
+    );
+    if (otherIdx < 0 && state.contractInvestorRows.length === 1) {
+      const alt = state.investors.find((inv) => inv.id !== row.investor_id && investorFundCap(inv.id) > 0);
+      if (alt) {
+        state.contractInvestorRows.push({
+          investor_id: alt.id,
+          amount: "",
+          income_mode: "profit_percent",
+          income_percent: alt.default_income_percent ?? 100,
+          fixed_income_amount: "",
+        });
+        applyInvestorDefaultsToContractRow(state.contractInvestorRows.length - 1);
+        otherIdx = state.contractInvestorRows.length - 1;
+      }
+    }
+    if (otherIdx < 0) {
+      otherIdx = state.contractInvestorRows.findIndex((r, i) => i !== idx);
+    }
+    let rest = contractInvestorFundingSummary().sellerRemainder;
+    if (otherIdx >= 0) {
+      const other = state.contractInvestorRows[otherIdx];
+      if (other.investor_id) {
+        const oCap = investorFundCap(other.investor_id);
+        const oRoom = Math.max(0, principal - contractInvestorAllocatedExcept(otherIdx));
+        other.amount = Math.min(oCap, rest, oRoom);
+        renderContractInvestorRows();
+        rest = contractInvestorFundingSummary().sellerRemainder;
+        if (rest > 0) {
+          showToast(
+            `50%: ${money(row.amount)} ₽ и ${money(other.amount)} ₽. Остаток ${money(rest)} ₽ — за счёт продавца.`,
+            "info",
+          );
+        } else {
+          showToast("Тело рассрочки распределено 50% / 50% между инвесторами.", "success");
+        }
+        return;
+      }
+      renderContractInvestorRows();
+      showToast(
+        `Эта строка: ${money(row.amount)} ₽ (50%). Выберите второго инвестора в другой строке — остаток ${money(rest)} ₽ (продавец).`,
+        "info",
+      );
+      return;
+    }
+    renderContractInvestorRows();
+    if (rest > 0) {
+      showToast(`50%: ${money(row.amount)} ₽ от инвестора. Остаток ${money(rest)} ₽ — за счёт продавца.`, "info");
+    }
+  }
+}
+
 function updateContractInvestorTotal() {
   const totalEl = $("contractInvestorTotal");
   if (!totalEl) return;
-  const total = (state.contractInvestorRows || []).reduce((sum, row) => sum + numberOrZero(row.amount), 0);
-  const principal = estimateContractPrincipal();
-  const principalHint = principal > 0 ? ` · тело рассрочки до ${money(principal)} ₽` : "";
-  totalEl.textContent = `Сумма инвестиций: ${money(total)} ₽${principalHint}`;
+  const { principal, allocated, sellerRemainder } = contractInvestorFundingSummary();
+  let text = `Сумма инвестиций: ${money(allocated)} ₽`;
+  if (principal > 0) {
+    text += ` · тело рассрочки ${money(principal)} ₽`;
+    if (sellerRemainder > 0) {
+      text += ` · остаток продавца ${money(sellerRemainder)} ₽`;
+    }
+  }
+  totalEl.textContent = text;
 }
 
 function renderContractInvestorRows() {
@@ -1742,27 +3945,37 @@ function renderContractInvestorRows() {
     return;
   }
   wrap.innerHTML = state.contractInvestorRows
-    .map(
-      (row, idx) => `
+    .map((row, idx) => {
+      const investor = investorById(row.investor_id);
+      const fixed = row.income_mode === "fixed_amount" || (investor && investorUsesFixedIncome(investor));
+      const removeBtn = fixed
+        ? `<button type="button" class="secondary" data-remove-investor="${idx}" title="Удалить">×</button>`
+        : "";
+      const cap = row.investor_id ? investorFundCap(row.investor_id) : 0;
+      const canFill = Boolean(row.investor_id) && cap > 0;
+      return `
         <div class="investor-row grid three" data-investor-row="${idx}">
           <label>Инвестор<select data-investor-id="${idx}">${contractInvestorOptions(row.investor_id)}</select></label>
           <label>Сумма, ₽
             <input data-investor-amount="${idx}" type="number" step="0.01" min="0" value="${row.amount ?? ""}" placeholder="0" />
-          </label>
-          <label>Доля дохода, %
-            <div class="item-row">
-              <input data-investor-income="${idx}" type="number" step="0.01" min="0" max="100" value="${row.income_percent ?? 100}" title="Процент наценки, который получает инвестор" />
-              <button type="button" class="secondary" data-remove-investor="${idx}" title="Удалить">×</button>
+            <div class="investor-amount-actions">
+              <button type="button" class="preset-btn" data-investor-fill-full="${idx}" ${canFill ? "" : "disabled"} title="Максимум: баланс инвестора и непокрытое тело рассрочки">Вся сумма</button>
+              <button type="button" class="preset-btn" data-investor-fill-half="${idx}" ${canFill ? "" : "disabled"} title="50% тела рассрочки; вторая половина — другой строке или продавец">50%</button>
             </div>
+            ${row.investor_id ? `<span class="field-hint muted">На счёте: ${money(cap)} ₽</span>` : ""}
           </label>
+          ${contractInvestorIncomeFields(row, idx)}
+          ${fixed ? `<div class="investor-row-actions">${removeBtn}</div>` : ""}
         </div>
-      `,
-    )
+      `;
+    })
     .join("");
   wrap.querySelectorAll("[data-investor-id]").forEach((select) => {
     select.addEventListener("change", () => {
       const idx = Number(select.dataset.investorId);
       state.contractInvestorRows[idx].investor_id = select.value;
+      applyInvestorDefaultsToContractRow(idx);
+      renderContractInvestorRows();
     });
   });
   wrap.querySelectorAll("[data-investor-amount]").forEach((input) => {
@@ -1771,6 +3984,12 @@ function renderContractInvestorRows() {
       state.contractInvestorRows[idx].amount = input.value;
       updateContractInvestorTotal();
     });
+  });
+  wrap.querySelectorAll("[data-investor-fill-full]").forEach((button) => {
+    button.addEventListener("click", () => fillContractInvestorAmount(Number(button.dataset.investorFillFull), "full"));
+  });
+  wrap.querySelectorAll("[data-investor-fill-half]").forEach((button) => {
+    button.addEventListener("click", () => fillContractInvestorAmount(Number(button.dataset.investorFillHalf), "half"));
   });
   wrap.querySelectorAll("[data-investor-income]").forEach((input) => {
     input.addEventListener("input", () => {
@@ -1789,11 +4008,24 @@ function renderContractInvestorRows() {
 
 function collectContractInvestorAllocations() {
   return (state.contractInvestorRows || [])
-    .map((row) => ({
-      investor_id: row.investor_id,
-      amount: numberOrZero(row.amount),
-      income_percent: numberOrZero(row.income_percent) || 100,
-    }))
+    .map((row) => {
+      const investor = investorById(row.investor_id);
+      const fixed = row.income_mode === "fixed_amount" || (investor && investorUsesFixedIncome(investor));
+      if (fixed) {
+        return {
+          investor_id: row.investor_id,
+          amount: numberOrZero(row.amount),
+          income_mode: "fixed_amount",
+          fixed_income_amount: numberOrZero(row.fixed_income_amount) || numberOrZero(investor?.fixed_income_amount),
+        };
+      }
+      return {
+        investor_id: row.investor_id,
+        amount: numberOrZero(row.amount),
+        income_mode: "profit_percent",
+        income_percent: numberOrZero(row.income_percent) || numberOrZero(investor?.default_income_percent) || 100,
+      };
+    })
     .filter((row) => row.investor_id && row.amount > 0);
 }
 
@@ -1804,8 +4036,8 @@ function formatContractInvestors(contract) {
       .map((row) => {
         const investor = state.investors.find((item) => item.id === row.investor_id);
         const name = investor?.name || shortId(row.investor_id);
-        const incomePct = row.income_percent ?? 100;
-        return `${name} ${money(row.amount)} · доход ${incomePct}%`;
+        const label = row.income_label || (row.income_mode === "fixed_amount" ? `выплата до ${money(row.fixed_income_amount)}` : `доход ${row.income_percent ?? 100}%`);
+        return `${name} ${money(row.amount)} · ${label}`;
       })
       .join(", ");
   }
@@ -1862,7 +4094,8 @@ function renderInvestorOverview() {
     ["Завершённых", formatAmount(o.contracts_completed, 0), false],
     ["Просроченных", formatAmount(o.contracts_overdue, 0), false],
     ["В обороте", money(o.invested_active_total), true],
-    ["Доход за всё время", money(o.earned_lifetime_total), true],
+    ["Заработано инвесторами", money(o.earnings_accrued_total || o.earned_lifetime_total), true],
+    ["На балансе (не выплачено)", money(o.earned_lifetime_total), true],
     ["Выплачено инвесторам", money(o.payouts_total), true],
     ["Прогноз дохода", money(o.forecast_income_total), true],
     ["Прогноз возврата тела", money(o.forecast_principal_total), true],
@@ -1879,6 +4112,11 @@ function renderInvestorOverview() {
       )
       .join("")}
     ${statusLines ? `<p class="muted" style="grid-column:1/-1;margin:8px 0 0">По статусам: ${statusLines}</p>` : ""}
+    ${
+      (o.earnings_by_month_total || []).length
+        ? `<div style="grid-column:1/-1;margin-top:12px"><h4 class="earnings-subtitle">Заработок инвесторов по месяцам</h4>${renderEarningsMonthTable(o.earnings_by_month_total)}</div>`
+        : ""
+    }
   `;
 }
 
@@ -1897,7 +4135,7 @@ function renderInvestorStatsDetail(investor) {
         <td>${escapeHtml(c.contract_number)}</td>
         <td>${pill(c.status)}</td>
         <td>${money(c.funded_amount)}</td>
-        <td>${c.income_percent || 0}%</td>
+        <td>${escapeHtml(c.income_label || (c.income_mode === "fixed_amount" ? `выплата до ${money(c.fixed_income_amount)}` : `${c.income_percent || 0}%`))}</td>
         <td>${money(c.earned_lifetime)}</td>
         <td>${money(c.forecast_income)}</td>
         <td>${money(c.forecast_principal_return)}</td>
@@ -1905,21 +4143,24 @@ function renderInvestorStatsDetail(investor) {
     `,
     )
     .join("");
+  const earningsMonths = st.earnings_by_month || [];
   wrap.innerHTML = `
     <h3>Статистика · ${escapeHtml(investor.name)}</h3>
     <p class="muted">Участвует в <strong>${st.contracts_total}</strong> договор(ах): активных ${st.contracts_active}, завершённых ${st.contracts_completed}, отменённых ${st.contracts_cancelled}${st.contracts_overdue ? `, просроченных ${st.contracts_overdue}` : ""}.</p>
     <div class="investor-stats-grid" style="margin:10px 0">
       <div class="investor-stat-card"><span>Вложено за всё время</span><strong>${money(st.total_funded_lifetime)} ₽</strong></div>
-      <div class="investor-stat-card"><span>Заработано</span><strong>${money(st.earned_lifetime)} ₽</strong></div>
+      <div class="investor-stat-card"><span>Заработано всего</span><strong>${money(st.earnings_lifetime ?? st.earned_lifetime)} ₽</strong></div>
       <div class="investor-stat-card"><span>Выплат</span><strong>${st.payouts_count} · ${money(st.payouts_total)} ₽</strong></div>
       <div class="investor-stat-card"><span>Прогноз дохода</span><strong>${money(st.forecast_income)} ₽</strong></div>
       <div class="investor-stat-card"><span>Прогноз возврата тела</span><strong>${money(st.forecast_principal_return)} ₽</strong></div>
       <div class="investor-stat-card"><span>Прогноз всего</span><strong>${money(st.forecast_total_cashflow)} ₽</strong></div>
     </div>
+    <h4 class="earnings-subtitle">Заработано по месяцам</h4>
+    ${renderEarningsMonthTable(earningsMonths)}
     ${
       rows
         ? `<div class="table-wrap"><table class="investor-contracts-table">
-        <thead><tr><th>Договор</th><th>Статус</th><th>Вложено</th><th>Доля дохода</th><th>Заработано</th><th>Прогноз дохода</th><th>Прогноз тела</th></tr></thead>
+        <thead><tr><th>Договор</th><th>Статус</th><th>Вложено</th><th>Доход</th><th>Заработано</th><th>Прогноз дохода</th><th>Прогноз тела</th></tr></thead>
         <tbody>${rows}</tbody></table></div>`
         : `<p class="muted">Нет договоров с участием этого инвестора.</p>`
     }
@@ -1951,6 +4192,72 @@ function renderInvestorPayoutHistory(payouts) {
   `;
 }
 
+function investorDeleteBlockReason(investor) {
+  if (!investor) return "инвестор не найден";
+  if (investor.deletable === true) return "";
+  if (investor.delete_block_reason) return String(investor.delete_block_reason);
+  if (investor.deletable === false) return "удаление недоступно";
+  const contracts = numberOrZero(investor.stats?.contracts_total);
+  if (contracts > 0) return `указан в ${contracts} договор(ах)`;
+  if (numberOrZero(investor.invested_active) > 0) {
+    return `в договорах ${money(investor.invested_active)} ₽`;
+  }
+  if (numberOrZero(investor.balance) > 0) {
+    return `на счёте ${money(investor.balance)} ₽ — сначала выплата`;
+  }
+  return "";
+}
+
+function syncInvestorDeleteButton(investor) {
+  const btn = $("deleteInvestorBtn");
+  const hint = $("investorDeleteHint");
+  const reason = investorDeleteBlockReason(investor);
+  if (btn) {
+    btn.classList.toggle("investor-delete-blocked", Boolean(reason));
+    btn.title = reason
+      ? `Нельзя удалить: ${reason}`
+      : "Удалить инвестора (без договоров и с нулевым балансом)";
+  }
+  if (hint) {
+    hint.textContent = reason ? `Нельзя удалить: ${reason}` : "";
+    hint.classList.toggle("hidden", !reason);
+  }
+}
+
+async function removeInvestor(investorId) {
+  const investor = state.investors.find((item) => item.id === investorId);
+  if (!investor) {
+    showToast("Инвестор не найден — обновите страницу", "warning");
+    return;
+  }
+  const block = investorDeleteBlockReason(investor);
+  if (block) {
+    showToast(`Нельзя удалить: ${block}`, "warning", 8000);
+    return;
+  }
+  const label = investor.name || "инвестора";
+  if (!window.confirm(`Удалить «${label}»? Действие нельзя отменить.`)) {
+    return;
+  }
+  try {
+    beginLoading("Удаление…");
+    await api(`/api/investors/${investorId}`, { method: "DELETE" });
+    state.investors = state.investors.filter((item) => item.id !== investorId);
+    $("investorModal")?.classList.add("hidden");
+    renderInvestors();
+    renderContractInvestorRows();
+    if (state.page === "investors") {
+      await loadInvestorAnalytics();
+    }
+    if (state.selectedContractId) await loadContractDetail();
+    showToast("Инвестор удалён", "success");
+  } catch (error) {
+    showToast(error.message || "Не удалось удалить инвестора", "danger", 8000);
+  } finally {
+    endLoading();
+  }
+}
+
 function renderInvestors() {
   renderContractInvestorRows();
   $("investorList").innerHTML =
@@ -1958,21 +4265,35 @@ function renderInvestors() {
       .map(
         (investor) => {
           const st = investor.stats || {};
+          const block = investorDeleteBlockReason(investor);
           return `
-          <button class="item" data-edit-investor="${investor.id}">
+          <div class="item investor-list-item">
             <div class="item-row">
-              <strong>${investor.name}</strong>
-              <span class="pill success">${money(investor.balance)} ₽</span>
+              <button type="button" class="investor-list-main" data-edit-investor="${investor.id}">
+                <strong>${escapeHtml(investor.name)}</strong>
+                <span class="pill success">${money(investor.balance)} ₽</span>
+              </button>
+              <button type="button" class="danger investor-list-delete${block ? " investor-delete-blocked" : ""}" data-delete-investor="${investor.id}" title="${
+                block ? `Нельзя удалить: ${escapeHtml(block)}` : "Удалить инвестора"
+              }">Удалить</button>
             </div>
-            <span class="muted">${st.contracts_total || 0} договор(ов) · прогноз ${money(st.forecast_income || 0)} ₽</span>
-            <span class="muted">доход ${money(investor.earned_balance || 0)} · в договорах ${money(investor.invested_active || 0)}</span>
-            <span class="muted">${investor.email || "email не указан"}</span>
-          </button>
+            <button type="button" class="investor-list-body" data-edit-investor="${investor.id}">
+              <span class="muted">${st.contracts_total || 0} договор(ов) · заработано ${money(st.earnings_lifetime ?? st.earned_lifetime ?? 0)} ₽</span>
+              <span class="muted">на балансе ${money(investor.earned_balance || 0)} · в договорах ${money(investor.invested_active || 0)}</span>
+              <span class="muted">${escapeHtml(investor.email || "email не указан")}</span>
+            </button>
+          </div>
         `;
         },
       )
       .join("") || `<div class="empty">Добавьте инвестора для учета привлеченных денег.</div>`;
   bindEditButtons();
+  document.querySelectorAll("[data-delete-investor]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      removeInvestor(button.dataset.deleteInvestor);
+    });
+  });
 }
 
 function renderProducts() {
@@ -1988,8 +4309,8 @@ function renderProducts() {
               <button data-edit-product="${product.id}" class="secondary">Редактировать</button>
               ${pill(product.active ? "active" : "disabled")}
             </div>
-            <div>${money(product.price)} ${product.currency}</div>
-            <span class="muted">Рассрочка ${product.min_installment_period}-${product.max_installment_period} мес. · первый взнос от ${money(product.min_down_payment)}</span>
+            <div>${contractCostPrice(product) > 0 ? `Себестоимость ${money(product.cost)} · ` : ""}Рассрочка ${money(product.price)} ${product.currency}</div>
+            <span class="muted">Срок ${product.min_installment_period}-${product.max_installment_period} мес. · первый взнос от ${money(product.min_down_payment)}</span>
             <div class="muted">Наценки: ${(product.installment_terms || []).map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "не заданы"}</div>
           </div>
         `,
@@ -2019,7 +4340,7 @@ function renderProductOptions() {
         .map((product) => `
           <button type="button" class="suggestion ${product.id === $("contractProduct").value ? "active" : ""}" data-select-product="${product.id}">
             <strong>${product.name}</strong><br>
-            <span class="muted">${money(product.price)} ${product.currency} · ${(product.installment_terms || []).map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "условия не заданы"}</span>
+            <span class="muted">${contractCostPrice(product) > 0 ? `себест. ${money(product.cost)} · ` : ""}рассрочка ${money(product.price)} ${product.currency} · ${(product.installment_terms || []).map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "условия не заданы"}</span>
           </button>
         `)
         .join("")
@@ -2042,13 +4363,153 @@ function selectedContractProduct() {
   return state.products.find((product) => product.id === $("contractProduct")?.value);
 }
 
+function contractTermsPriceSource() {
+  const product = selectedContractProduct();
+  if (product) {
+    return {
+      price: numberOrZero(product.price),
+      minMonths: Math.max(1, numberOrZero(product.min_installment_period) || 1),
+      maxMonths: Math.max(1, numberOrZero(product.max_installment_period) || 120),
+      minDown: numberOrZero(product.min_down_payment),
+      currency: product.currency || "RUB",
+      product,
+    };
+  }
+  const data = contractWizardFormData();
+  const price = numberOrZero(data.adhoc_product_price);
+  return {
+    price,
+    minMonths: 1,
+    maxMonths: 120,
+    minDown: 0,
+    currency: "RUB",
+    product: null,
+  };
+}
+
+function previewContractTermsLocal() {
+  const src = contractTermsPriceSource();
+  const termMonths = Math.max(1, numberOrZero($("contractTermMonths")?.value));
+  const downPayment = numberOrZero($("contractDownPayment")?.value);
+  const interestRate = numberOrZero($("contractInterestRate")?.value);
+  if (!src.price || src.price <= 0) {
+    return { ok: false, error: "Укажите товар из каталога или цену разового товара." };
+  }
+  if (termMonths < src.minMonths || termMonths > src.maxMonths) {
+    return {
+      ok: false,
+      error: `Срок должен быть от ${src.minMonths} до ${src.maxMonths} мес.`,
+    };
+  }
+  if (downPayment < src.minDown) {
+    return { ok: false, error: `Первый взнос не меньше ${money(src.minDown)} ₽.` };
+  }
+  if (downPayment >= src.price) {
+    return { ok: false, error: "Первый взнос должен быть меньше цены товара." };
+  }
+  if (interestRate < 0) {
+    return { ok: false, error: "Наценка не может быть отрицательной." };
+  }
+  const principal = src.price - downPayment;
+  const commission = Math.round((principal * interestRate) / 100);
+  const total = principal + commission;
+  const monthly = Math.round(total / termMonths);
+  return {
+    ok: true,
+    price: src.price,
+    principal,
+    commission,
+    total,
+    monthly,
+    currency: src.currency,
+  };
+}
+
+function renderContractTermsPreview() {
+  const box = $("contractTermsPreview");
+  if (!box) return;
+  const preview = previewContractTermsLocal();
+  if (!preview.ok) {
+    box.className = "terms-preview is-error";
+    box.textContent = preview.error;
+    return;
+  }
+  box.className = "terms-preview";
+  box.innerHTML = `
+    <strong>Расчёт для этого договора</strong>
+    <dl>
+      <dt>Цена / рассрочка</dt><dd>${money(preview.price)} ${preview.currency}</dd>
+      <dt>Первый взнос</dt><dd>${money(numberOrZero($("contractDownPayment")?.value))} ₽</dd>
+      <dt>Тело рассрочки</dt><dd>${money(preview.principal)} ₽</dd>
+      <dt>Наценка</dt><dd>${money(preview.commission)} ₽</dd>
+      <dt>К оплате в рассрочку</dt><dd>${money(preview.total)} ₽</dd>
+      <dt>Ежемесячный платёж</dt><dd>~${money(preview.monthly)} ₽</dd>
+    </dl>
+  `;
+}
+
+function renderContractTermPresets() {
+  const wrap = $("contractTermPresets");
+  if (!wrap) return;
+  const product = selectedContractProduct();
+  const terms = product?.installment_terms || [];
+  if (!product || !terms.length) {
+    wrap.classList.add("hidden");
+    wrap.innerHTML = "";
+    return;
+  }
+  wrap.classList.remove("hidden");
+  const currentMonths = numberOrZero($("contractTermMonths")?.value);
+  wrap.innerHTML = terms
+    .map((term) => {
+      const active = term.months === currentMonths ? " is-active" : "";
+      return `<button type="button" class="preset-btn${active}" data-term-preset="${term.months}" data-markup-preset="${term.markup_percent}">${term.months} мес · ${term.markup_percent}%</button>`;
+    })
+    .join("");
+  wrap.querySelectorAll("[data-term-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("contractTermMonths").value = btn.dataset.termPreset;
+      $("contractInterestRate").value = btn.dataset.markupPreset;
+      state.contractTermsManualMarkup = false;
+      renderContractTermPresets();
+      syncContractTermsFieldHints();
+      renderContractTermsPreview();
+      updateContractInvestorTotal();
+    });
+  });
+}
+
+function syncContractTermsFieldHints() {
+  const src = contractTermsPriceSource();
+  const termHint = $("contractTermMonthsHint");
+  const downHint = $("contractDownPaymentHint");
+  const termInput = $("contractTermMonths");
+  const downInput = $("contractDownPayment");
+  if (termInput) {
+    termInput.min = String(src.minMonths);
+    termInput.max = String(src.maxMonths);
+  }
+  if (termHint) {
+    termHint.textContent = src.product
+      ? `Для договора: от ${src.minMonths} до ${src.maxMonths} мес. (в каталоге: ${(src.product.installment_terms || []).map((t) => `${t.months} мес.`).join(", ") || "любой срок"})`
+      : "Разовый товар: укажите срок вручную.";
+  }
+  if (downHint) {
+    downHint.textContent = src.minDown > 0 ? `Минимум по товару: ${money(src.minDown)} ₽` : "";
+  }
+}
+
 function applySelectedProductTerms() {
   const product = selectedContractProduct();
   const hint = $("productTermsHint");
   if (!hint) return;
+  state.contractTermsManualMarkup = false;
   if (!product) {
     hint.className = "empty";
-    hint.textContent = "Разовый товар: укажите название, цену, срок и наценку вручную.";
+    hint.textContent = "Разовый товар: укажите название, цену, затем на шаге 4 — срок, взнос и наценку для этого договора.";
+    renderContractTermPresets();
+    syncContractTermsFieldHints();
+    renderContractTermsPreview();
     return;
   }
   const terms = product.installment_terms || [];
@@ -2062,16 +4523,20 @@ function applySelectedProductTerms() {
   $("contractDownPayment").value = product.min_down_payment || 0;
   hint.className = "item";
   hint.innerHTML = `
-    <strong>Параметры товара применены</strong>
+    <strong>Типовые условия товара (можно изменить для договора)</strong>
+    ${contractCostPrice(product) > 0 ? `<div>Себестоимость: ${money(product.cost)} ${product.currency}</div>` : ""}
     <div>Цена: ${money(product.price)} ${product.currency}</div>
     <div>Первый взнос от: ${money(product.min_down_payment)}</div>
-    <div>Доступные сроки и наценки: ${terms.map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "не заданы"}</div>
-    <span class="muted">Срок, первый взнос и наценку можно изменить перед созданием договора.</span>
+    <div>Шаблоны: ${terms.map((term) => `${term.months} мес. · ${term.markup_percent}%`).join(", ") || "не заданы"}</div>
   `;
+  renderContractTermPresets();
+  syncContractTermsFieldHints();
+  renderContractTermsPreview();
   updateContractInvestorTotal();
 }
 
 function updateMarkupForSelectedTerm() {
+  if (state.contractTermsManualMarkup) return;
   const product = selectedContractProduct();
   if (!product) return;
   const months = numberOrZero($("contractTermMonths").value);
@@ -2079,11 +4544,19 @@ function updateMarkupForSelectedTerm() {
   if (term) {
     $("contractInterestRate").value = term.markup_percent;
   }
+  renderContractTermPresets();
+  renderContractTermsPreview();
+}
+
+function onContractTermsFieldChange() {
+  syncContractTermsFieldHints();
+  renderContractTermsPreview();
+  updateContractInvestorTotal();
 }
 
 function bindEditButtons() {
   document.querySelectorAll("[data-edit-client]").forEach((button) => {
-    button.onclick = () => editClient(button.dataset.editClient);
+    button.onclick = () => openClientCard(button.dataset.editClient);
   });
   document.querySelectorAll("[data-edit-product]").forEach((button) => {
     button.onclick = () => editProduct(button.dataset.editProduct);
@@ -2094,19 +4567,6 @@ function bindEditButtons() {
   document.querySelectorAll("[data-edit-investor]").forEach((button) => {
     button.onclick = () => editInvestor(button.dataset.editInvestor);
   });
-}
-
-async function editClient(id) {
-  const client = state.clients.find((item) => item.id === id);
-  if (!client) return;
-  $("editClientId").value = client.id;
-  $("editClientFirstName").value = client.first_name || "";
-  $("editClientLastName").value = client.last_name || "";
-  $("editClientEmail").value = client.email || "";
-  $("editClientPhone").value = client.phone || "";
-  $("editClientPassport").value = client.passport || "";
-  $("editClientAddress").value = client.address || client.registration_address || "";
-  $("clientModal").classList.remove("hidden");
 }
 
 async function editProduct(id) {
@@ -2154,6 +4614,14 @@ async function editInvestor(id) {
   $("editInvestorName").value = investor.name || "";
   $("editInvestorEmail").value = investor.email || "";
   $("editInvestorPhone").value = investor.phone || "";
+  const mode = investor.income_mode || "profit_percent";
+  syncInvestorIncomeModeForm($("investorEditForm"), mode);
+  if ($("editInvestorDefaultPercent")) {
+    $("editInvestorDefaultPercent").value = investor.default_income_percent ?? 100;
+  }
+  if ($("editInvestorFixedAmount")) {
+    $("editInvestorFixedAmount").value = investor.fixed_income_amount || "";
+  }
   const summary = $("investorFundsSummary");
   if (summary) summary.innerHTML = investorFundsHTML(investor);
   renderInvestorStatsDetail(investor);
@@ -2163,26 +4631,84 @@ async function editInvestor(id) {
     payoutForm.reset();
     $("investorPayoutPreview").textContent = "";
   }
+  syncInvestorDeleteButton(investor);
   $("investorModal").classList.remove("hidden");
+}
+
+async function loadContractsPage(page = 1) {
+  if (!isSellerUser() || !platformReady()) return;
+  const status = $("contractStatusFilter")?.value || "";
+  const limit = contractsListPageLimit();
+  const data = await api(
+    `/api/contracts?paginated=1&page=${page}&limit=${limit}&status=${encodeURIComponent(status)}`,
+  );
+  if (data && Array.isArray(data.items)) {
+    state.contractsListPage = data.items;
+    state.contractsPagination = {
+      page: data.page || page,
+      limit: data.limit || limit,
+      total: data.total || 0,
+    };
+  } else if (Array.isArray(data)) {
+    state.contractsListPage = data;
+    state.contractsPagination = { page: 1, limit: data.length, total: data.length };
+  }
+  renderContracts();
+  renderContractsPagination();
+}
+
+function contractsForListView() {
+  return state.contractsListPage ?? state.contracts;
+}
+
+function renderContractsPagination() {
+  const box = $("contractsPagination");
+  const p = state.contractsPagination;
+  if (!box || !state.contractsListPage || !p?.total) {
+    box?.classList.add("hidden");
+    return;
+  }
+  const pages = Math.max(1, Math.ceil(p.total / p.limit));
+  box.classList.remove("hidden");
+  $("contractsPageInfo").textContent = `Стр. ${p.page} из ${pages} · всего ${p.total}`;
+  const prev = $("contractsPrevPage");
+  const next = $("contractsNextPage");
+  if (prev) prev.disabled = p.page <= 1;
+  if (next) next.disabled = p.page >= pages;
+}
+
+function contractListSubtitle(contract, product) {
+  const client = state.clients.find((item) => item.id === contract.client_id);
+  const name = client ? `${client.first_name || ""} ${client.last_name || ""}`.trim() : "";
+  return name || product?.name || "—";
+}
+
+function renderContractListItem(contract) {
+  const product = state.products.find((p) => p.id === contract.product_id);
+  const currency = contractFinanceCurrency(contract, product);
+  const subtitle = escapeHtml(contractListSubtitle(contract, product));
+  const remaining = numberOrZero(contract.remaining_amount);
+  const term = contract.term_months;
+  return `
+    <button type="button" class="item contract-list-item" data-open-contract="${escapeHtml(contract.id)}">
+      <div class="contract-list-head">
+        <span class="contract-list-number">${escapeHtml(contract.number)}</span>
+        ${pill(contract.status)}
+      </div>
+      <div class="contract-list-body">
+        <div class="contract-list-subtitle muted">${subtitle}</div>
+        <div class="contract-list-payment">${money(contract.monthly_payment)} ${escapeHtml(currency)} / мес.</div>
+        <div class="contract-list-meta muted">Остаток ${money(remaining)} ${escapeHtml(currency)} · ${term} мес.</div>
+      </div>
+    </button>
+  `;
 }
 
 function renderContracts() {
   const contracts = filteredContracts();
   $("contractList").innerHTML =
-    contracts
-      .map(
-        (contract) => `
-          <button class="item" data-open-contract="${contract.id}">
-            <div class="item-row">
-              <strong>${contract.number}</strong>
-              ${pill(contract.status)}
-            </div>
-            <div>${money(contract.monthly_payment)} ${contract.currency} / мес.</div>
-            <span class="muted">Всего ${money(contract.total_amount)} · остаток ${money(contract.remaining_amount)} · инвесторы: ${formatContractInvestors(contract)} · срок ${contract.term_months} мес.</span>
-          </button>
-        `,
-      )
-      .join("") || `<div class="empty">Договоры не найдены.</div>`;
+    contracts.map((contract) => renderContractListItem(contract)).join("") ||
+    `<div class="empty">Договоры не найдены.</div>`;
   bindContractButtons();
   renderSchedule();
 }
@@ -2193,7 +4719,7 @@ function filteredContracts() {
   const minRemaining = numberOrZero($("contractMinRemaining")?.value);
   const maxRemainingRaw = $("contractMaxRemaining")?.value || "";
   const maxRemaining = maxRemainingRaw === "" ? Infinity : numberOrZero(maxRemainingRaw);
-  return state.contracts.filter((contract) => {
+  return contractsForListView().filter((contract) => {
     const client = state.clients.find((item) => item.id === contract.client_id);
     const product = state.products.find((item) => item.id === contract.product_id);
     const haystack = [
@@ -2216,6 +4742,43 @@ function filteredContracts() {
     if ((contract.remaining_amount || 0) > maxRemaining) return false;
     return true;
   });
+}
+
+async function loadPaymentsPage(page = 1) {
+  if (!isSellerUser() || !platformReady()) return;
+  const limit = state.paymentsPagination?.limit || 50;
+  const data = await api(`/api/payments?paginated=1&page=${page}&limit=${limit}`);
+  if (data && Array.isArray(data.items)) {
+    state.paymentsListPage = data.items;
+    state.paymentsPagination = {
+      page: data.page || page,
+      limit: data.limit || limit,
+      total: data.total || 0,
+    };
+  } else if (Array.isArray(data)) {
+    state.paymentsListPage = data;
+    state.paymentsPagination = { page: 1, limit: data.length, total: data.length };
+  }
+  renderPayments();
+  renderPaymentsPagination();
+}
+
+function paymentsForListView() {
+  return state.paymentsListPage ?? state.payments;
+}
+
+function renderPaymentsPagination() {
+  const box = $("paymentsPagination");
+  const p = state.paymentsPagination;
+  if (!box || !state.paymentsListPage || !p?.total) {
+    box?.classList.add("hidden");
+    return;
+  }
+  const pages = Math.max(1, Math.ceil(p.total / p.limit));
+  box.classList.remove("hidden");
+  $("paymentsPageInfo").textContent = `Стр. ${p.page} из ${pages} · всего ${p.total}`;
+  $("paymentsPrevPage") && ($("paymentsPrevPage").disabled = p.page <= 1);
+  $("paymentsNextPage") && ($("paymentsNextPage").disabled = p.page >= pages);
 }
 
 function renderPayments() {
@@ -2242,9 +4805,10 @@ function renderPayments() {
 }
 
 function filteredPayments() {
+  const source = paymentsForListView();
   const query = ($("paymentSearch")?.value || "").toLowerCase().trim();
-  if (!query) return state.payments;
-  return state.payments.filter((payment) => {
+  if (!query) return source;
+  return source.filter((payment) => {
     const related = paymentRelations(payment);
     return [
       payment.number,
@@ -2268,7 +4832,9 @@ function filteredPayments() {
 }
 
 function paymentRelations(payment) {
-  const contract = state.contracts.find((item) => item.id === payment.contract_id);
+  const contract =
+    state.contracts.find((item) => item.id === payment.contract_id) ||
+    (state.contractsListPage || []).find((item) => item.id === payment.contract_id);
   const client = state.clients.find((item) => item.id === payment.client_id || item.id === contract?.client_id);
   const product = state.products.find((item) => item.id === contract?.product_id);
   const merchant = state.merchants.find((item) => item.id === contract?.merchant_id || item.id === product?.merchant_id);
@@ -2304,12 +4870,19 @@ function renderPaymentDetail() {
     </div>
     <button class="item" data-open-contract="${contract?.id || ""}">
       <strong>Договор ${contract?.number || "-"}</strong>
+      <p class="muted">${contract ? renderContractFinanceLines(contract, product, { compact: true }) : ""}</p>
       <p>Остаток ${money(contract?.remaining_amount)} · статус ${contract?.status || "-"}</p>
       <span class="muted">Открыть карточку договора</span>
     </button>
     <div class="grid two">
       <div class="item"><strong>Клиент</strong><p>${client ? `${client.first_name} ${client.last_name}` : "-"}</p><p>${client?.phone || ""} ${client?.passport || ""}</p></div>
-      <div class="item"><strong>Товар</strong><p>${product?.name || "-"}</p><p>${money(product?.price)} ${product?.currency || "RUB"}</p></div>
+      <div class="item"><strong>Товар</strong><p>${product?.name || "-"}</p>
+        ${
+          contractCostPrice(product) > 0
+            ? `<p>Себестоимость: ${money(product.cost)} ${product?.currency || "RUB"}</p>`
+            : ""
+        }
+        <p>Рассрочка: ${money(contractSellingPrice(contract, product))} ${product?.currency || "RUB"}</p></div>
       <div class="item"><strong>Продавец</strong><p>${merchant?.name || "-"}</p></div>
       <div class="item"><strong>Инвестор</strong><p>${investor?.name || "Без инвестора"}</p></div>
     </div>
@@ -2317,54 +4890,148 @@ function renderPaymentDetail() {
   bindContractButtons();
 }
 
-function renderNotifications() {
-  $("notificationList").innerHTML =
-    state.notifications
-      .map(
-        (notification) => `
-          <div class="item">
+function todayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function filterNotifications(list, filter) {
+  const today = todayISO();
+  if (filter === "today") {
+    return list.filter((n) => n.due_date === today);
+  }
+  if (filter === "overdue") {
+    return list.filter((n) => n.type === "overdue");
+  }
+  if (filter === "upcoming") {
+    return list.filter((n) => n.type !== "overdue");
+  }
+  return list;
+}
+
+function notificationClientLabel(notification) {
+  const client = state.clients.find((c) => c.id === notification.client_id);
+  if (!client) return "";
+  return `${client.first_name || ""} ${client.last_name || ""}`.trim();
+}
+
+function renderNotificationItems(container, items, emptyText) {
+  if (!container) return;
+  container.innerHTML =
+    items
+      .map((notification) => {
+        const clientName = notificationClientLabel(notification);
+        return `
+          <div class="item ops-item">
             <div class="item-row">
-              <strong>${notification.contract_number}</strong>
+              <strong>${escapeHtml(notification.contract_number)}</strong>
               ${pill(notification.type === "overdue" ? "overdue" : "pending")}
             </div>
-            <div>${notification.message}</div>
-            <span class="muted">К оплате: ${money(notification.amount_due)} · дата: ${notification.due_date}</span>
+            ${clientName ? `<p>${escapeHtml(clientName)}</p>` : ""}
+            <div>${escapeHtml(notification.message)}</div>
+            <span class="muted">К оплате: ${money(notification.amount_due)} · ${notification.due_date}</span>
+            <button type="button" class="secondary linkish" data-open-contract="${notification.contract_id}">Открыть договор</button>
           </div>
-        `,
-      )
-      .join("") || `<div class="empty">Нет ближайших или просроченных платежей.</div>`;
+        `;
+      })
+      .join("") || `<div class="empty">${emptyText}</div>`;
+  container.querySelectorAll("[data-open-contract]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.selectedContractId = button.dataset.openContract;
+      localStorage.setItem("installment_contract", state.selectedContractId);
+      navigate("contracts");
+      loadContractDetail().catch((error) => showToast(error.message, "danger"));
+    });
+  });
+}
+
+function renderNotifications() {
+  const filtered = filterNotifications(state.notifications, state.notificationFilter);
+  const emptyByFilter = {
+    all: "Нет ближайших или просроченных платежей.",
+    today: "На сегодня платежей нет.",
+    upcoming: "В ближайшие дни платежей нет.",
+    overdue: "Просроченных платежей нет.",
+  };
+  renderNotificationItems(
+    $("notificationList"),
+    filtered,
+    emptyByFilter[state.notificationFilter] || emptyByFilter.all,
+  );
+}
+
+function renderDashboardOpsList() {
+  const filtered = filterNotifications(state.notifications, state.opsFilter);
+  renderNotificationItems(
+    $("dashboardOpsList"),
+    filtered.slice(0, 10),
+    "По этому фильтру записей нет.",
+  );
 }
 
 function renderClientPortal() {
   const contracts = state.clientPortal?.contracts || [];
-  $("clientPortalPanel").innerHTML =
-    contracts
-      .map(({ contract, product, merchant, schedule, yookassa_enabled: yookassaEnabled }) => {
-        const yookassa = Boolean(yookassaEnabled);
-        const next = schedule.find((item) => item.status !== "paid");
-        const nextDue = next ? next.total_amount + next.penalty_amount - next.paid_amount : 0;
-        return `
-          <div class="item">
-            <div class="item-row">
-              <strong>${contract.number}</strong>
+  const sellerReviews = state.clientPortal?.seller_reviews || [];
+  const reviewedMerchants = new Set(sellerReviews.map((r) => r.merchant_id));
+  const merchants = [...new Map(contracts.map((row) => [row.merchant?.id, row.merchant]).filter(([id]) => id)).values()];
+  const reviewBlocks = merchants
+    .map((merchant) => {
+      if (reviewedMerchants.has(merchant.id)) {
+        const review = sellerReviews.find((r) => r.merchant_id === merchant.id);
+        return `<div class="buyer-review-card"><strong>${escapeHtml(merchant.name)}</strong><p><span class="star-rating">${formatStarRating(review.rating)}</span> · ${escapeHtml(review.text || "Без комментария")}</p></div>`;
+      }
+      return `
+        <div class="buyer-review-card">
+          <strong>${escapeHtml(merchant.name)}</strong>
+          <form class="form seller-review-form" data-merchant-id="${merchant.id}">
+            ${starRatingPickerHTML({ value: 5 })}
+            <label>Комментарий<textarea name="text" rows="2" placeholder="Как прошла покупка"></textarea></label>
+            <button type="submit">Отправить отзыв</button>
+          </form>
+        </div>`;
+    })
+    .join("");
+  const reviewsEl = $("clientPortalReviews");
+  if (reviewsEl) {
+    reviewsEl.innerHTML = reviewBlocks
+      ? `<h3 class="buyer-section-title">Отзывы о продавцах</h3>${reviewBlocks}`
+      : "";
+    reviewsEl.classList.toggle("hidden", !reviewBlocks);
+  }
+  $("clientPortalPanel").innerHTML = contracts.length
+    ? contracts
+        .map(({ contract, product, merchant, schedule, yookassa_enabled: yookassaEnabled }) => {
+          const yookassa = Boolean(yookassaEnabled);
+          const next = schedule.find((item) => item.status !== "paid");
+          const nextDue = next ? next.total_amount + next.penalty_amount - next.paid_amount : 0;
+          return `
+          <article class="buyer-contract-card">
+            <div class="buyer-contract-head">
+              <div>
+                <strong>${escapeHtml(contract.number)}</strong>
+                <p class="buyer-contract-product">${escapeHtml(product?.name || "Товар")}</p>
+                <p class="muted">${escapeHtml(merchant?.name || "Продавец")}</p>
+              </div>
               ${pill(contract.status)}
             </div>
-            <p>${product?.name || "Товар"} · ${merchant?.name || "Продавец"}</p>
-            <p>Остаток: <b>${money(contract.remaining_amount)} ${contract.currency}</b></p>
-            <p>Ежемесячно: ${money(contract.monthly_payment)} · срок до ${contract.end_date}</p>
-            <p>Следующий платеж: ${next ? `${next.due_date}, ${money(nextDue)}` : "нет"}</p>
-            ${next && yookassa ? `<button type="button" class="primary" data-pay-installment="${contract.id}:${next.id}">Оплатить ${money(nextDue)} через ЮKassa</button>` : ""}
-            ${next && !yookassa ? `<p class="muted">Онлайн-оплата появится, когда продавец подключит ЮKassa в настройках.</p>` : ""}
-            <details>
-              <summary>Все сроки оплаты</summary>
+            <div class="buyer-contract-stats">
+              <div><span class="muted">Остаток</span><strong>${money(contract.remaining_amount)} ${contract.currency}</strong></div>
+              <div><span class="muted">Платёж</span><strong>${money(contract.monthly_payment)}</strong></div>
+              <div><span class="muted">До</span><strong>${escapeHtml(contract.end_date || "—")}</strong></div>
+            </div>
+            <p class="buyer-next-payment">${next ? `Ближайший платёж: <b>${escapeHtml(next.due_date)}</b> · ${money(nextDue)}` : "Ближайший платёж: нет"}</p>
+            ${next && yookassa ? `<button type="button" class="primary" data-pay-installment="${contract.id}:${next.id}">Оплатить ${money(nextDue)}</button>` : ""}
+            ${next && !yookassa ? `<p class="muted">Онлайн-оплата у этого продавца пока недоступна.</p>` : ""}
+            <details class="buyer-schedule-details">
+              <summary>График платежей</summary>
               <div class="table-wrap">
                 ${table(
-                  ["#", "Дата", "Сумма", "Оплачено", "Статус", ""],
+                  ["№", "Дата", "Сумма", "Оплачено", "Статус", ""],
                   schedule.map((item) => {
                     const due = item.total_amount + item.penalty_amount - item.paid_amount;
-                    const payBtn = item.status !== "paid" && yookassa && due > 0
-                      ? `<button type="button" class="secondary" data-pay-installment="${contract.id}:${item.id}">ЮKassa</button>`
-                      : "-";
+                    const payBtn =
+                      item.status !== "paid" && yookassa && due > 0
+                        ? `<button type="button" class="secondary" data-pay-installment="${contract.id}:${item.id}">Оплатить</button>`
+                        : "";
                     return [
                       item.installment_number,
                       item.due_date,
@@ -2374,14 +5041,36 @@ function renderClientPortal() {
                       payBtn,
                     ];
                   }),
-                  "Графика нет.",
+                  "График пуст.",
                 )}
               </div>
             </details>
-          </div>
-        `;
-      })
-      .join("") || `<div class="empty">У клиента нет рассрочек.</div>`;
+          </article>`;
+        })
+        .join("")
+    : `<div class="empty">Пока нет активных рассрочек. Если продавец прислал ссылку — откройте её или дождитесь оформления договора.</div>`;
+  initStarRatingPickers($("clientPortalPanel"));
+  initStarRatingPickers(reviewsEl);
+  document.querySelectorAll(".seller-review-form").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = formData(form);
+      try {
+        await api("/api/client/seller-reviews", {
+          method: "POST",
+          body: JSON.stringify({
+            merchant_id: form.dataset.merchantId,
+            rating: numberOrZero(data.rating),
+            text: data.text,
+          }),
+        });
+        showToast("Отзыв о продавце сохранён", "success");
+        await refreshAll();
+      } catch (error) {
+        showToast(error.message, "danger");
+      }
+    });
+  });
   document.querySelectorAll("[data-pay-installment]").forEach((button) => {
     button.addEventListener("click", () => {
       const [contractId, scheduleId] = button.dataset.payInstallment.split(":");
@@ -2392,7 +5081,7 @@ function renderClientPortal() {
 
 function renderScoringClients() {
   $("scoringClient").innerHTML = state.clients
-    .map((client) => `<option value="${client.id}">${client.first_name} ${client.last_name} · ${client.email}</option>`)
+    .map((client) => `<option value="${client.id}">${client.first_name} ${client.last_name} · ${formatClientEmail(client.email)}</option>`)
     .join("");
 }
 
@@ -2428,23 +5117,27 @@ function renderContractDetail() {
     panel.textContent = "Нажмите на договор, чтобы открыть все связанные данные.";
     return;
   }
-  const { contract, client, product, merchant, investor, investors, payments } = state.contractDetail;
+  const { contract, client, product, merchant, investor, investors, payments, schedule, guarantor } = state.contractDetail;
+  const scheduleItems = schedule || [];
+  const schedulePaid = scheduleItems.filter((item) => item.status === "paid").length;
   const investorRows = (investors?.length ? investors : contract.investor_allocations || []).map((row) => {
     const name = row.name || state.investors.find((item) => item.id === row.investor_id)?.name || shortId(row.investor_id);
-    const incomePct = row.income_percent ?? 100;
-    return `<li>${name} — ${money(row.amount)} · доход ${incomePct}%</li>`;
+    const label = row.income_label || (row.income_mode === "fixed_amount" ? `выплата до ${money(row.fixed_income_amount)}` : `доход ${row.income_percent ?? 100}%`);
+    return `<li>${name} — ${money(row.amount)} · ${label}</li>`;
   });
   const existingReview = contractReview(contract.id);
   const clientReviews = (state.clientReviews || []).filter((review) => review.client_id === client?.id);
   badge.textContent = contract.number;
   badge.className = "pill success";
   panel.className = "list";
+  const gPhones = guarantor?.phones?.length ? guarantor.phones : guarantor?.phone ? [guarantor.phone] : [];
+  const guarantorName = [guarantor?.first_name, guarantor?.last_name].filter(Boolean).join(" ").trim();
   panel.innerHTML = `
-    <div class="grid two">
+    <div class="grid two contract-detail-grid">
       <div class="item">
-        <div class="item-row"><strong>Клиент</strong><button data-edit-client="${client?.id}" class="secondary">Редактировать</button></div>
+        <div class="item-row"><strong>Клиент</strong><button type="button" data-edit-client="${client?.id}" class="secondary">Редактировать</button></div>
         <p>${client?.first_name || ""} ${client?.last_name || ""}</p>
-        <p>Телефон: ${client?.phone || "-"}</p>
+        <p>Телефоны: ${(client?.phones?.length ? client.phones : client?.phone ? [client.phone] : []).join(", ") || "-"}</p>
         <p>Паспорт: ${client?.passport || "-"}</p>
         <p>Адрес: ${client?.address || client?.registration_address || "-"}</p>
         <div class="account">
@@ -2453,49 +5146,87 @@ function renderContractDetail() {
         </div>
       </div>
       <div class="item">
-        <div class="item-row"><strong>Товар</strong><button data-edit-product="${product?.id}" class="secondary">Редактировать</button></div>
+        <div class="item-row"><strong>Товар</strong><button type="button" data-edit-product="${product?.id}" class="secondary">Редактировать</button></div>
         <p>${product?.name || "-"}</p>
-        <p>Цена: ${money(product?.price)} ${product?.currency || "RUB"}</p>
-        <p>Наценки: ${(product?.installment_terms || []).map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "-"}</p>
+        ${
+          contractCostPrice(product) > 0
+            ? `<p>Себестоимость (цена): ${money(product.cost)} ${product?.currency || "RUB"}</p>`
+            : `<p class="muted">Себестоимость (цена): не указана</p>`
+        }
+        <p>Рассрочка (кол. 57): ${money(contractSellingPrice(contract, product))} ${product?.currency || "RUB"}</p>
+        <p>Наценки по срокам: ${(product?.installment_terms || []).map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "-"}</p>
       </div>
       <div class="item">
-        <div class="item-row"><strong>Продавец</strong><button data-edit-merchant="${merchant?.id}" class="secondary">Редактировать</button></div>
+        <div class="item-row"><strong>Продавец</strong><button type="button" data-edit-merchant="${merchant?.id}" class="secondary">Редактировать</button></div>
         <p>${merchant?.name || "-"}</p>
         <p>${merchant?.phone || ""} ${merchant?.email || ""}</p>
       </div>
       <div class="item">
-        <div class="item-row"><strong>Инвесторы</strong>${investor ? `<button data-edit-investor="${investor.id}" class="secondary">Редактировать</button>` : ""}</div>
+        <div class="item-row"><strong>Инвесторы</strong>${investor ? `<button type="button" data-edit-investor="${investor.id}" class="secondary">Редактировать</button>` : ""}</div>
         ${
           investorRows.length
-            ? `<ul class="investor-detail-list">${investorRows.join("")}</ul><p class="muted">Всего вложено ${money(contract.investor_funded)} (${contract.investor_share || 0}% тела) · доля дохода с наценки ${contract.investor_income_percent || 0}%</p>`
+            ? `<ul class="investor-detail-list">${investorRows.join("")}</ul><p class="muted">Всего вложено ${money(contract.investor_funded)} (${contract.investor_share || 0}% тела)</p>`
             : `<p>Без инвестора</p>`
         }
       </div>
     </div>
+    <div class="item contract-guarantor-card">
+      <details class="guarantor-details">
+        <summary class="guarantor-details-summary">
+          <strong>Поручитель</strong>
+          <span class="muted">${guarantorName || "не указан"}</span>
+        </summary>
+        <form id="guarantorEditForm" class="form guarantor-edit-form">
+          <div class="grid two">
+            <label>Имя<input name="first_name" value="${escapeHtml(guarantor?.first_name || "")}" /></label>
+            <label>Фамилия<input name="last_name" value="${escapeHtml(guarantor?.last_name || "")}" /></label>
+          </div>
+          <div id="guarantorEditPhonesWrap" class="phones-wrap guarantor-phones-grid"></div>
+          <button type="button" class="secondary" id="addGuarantorEditPhoneBtn">+ Телефон</button>
+          <p class="muted guarantor-form-hint">Не более 5 телефонов · один паспорт · одна прописка</p>
+          <div class="grid two">
+            <label>Паспорт<input name="passport" value="${escapeHtml(guarantor?.passport || "")}" /></label>
+            <label>Кем выдан<input name="passport_issued_by" value="${escapeHtml(guarantor?.passport_issued_by || "")}" /></label>
+            <label>Дата выдачи<input name="passport_issue_date" value="${escapeHtml(guarantor?.passport_issue_date || "")}" /></label>
+            <label class="grid-span-2">Прописка<textarea name="registration_address" rows="2">${escapeHtml(guarantor?.registration_address || "")}</textarea></label>
+          </div>
+          <button type="submit">Сохранить поручителя</button>
+        </form>
+      </details>
+    </div>
     <div class="item">
-      <strong>Финансы договора</strong>
-      <p>Сумма: ${money(contract.total_amount)} ${contract.currency} · оплачено ${money(contract.total_paid)} · остаток ${money(contract.remaining_amount)}</p>
-      <p>Срок: ${contract.term_months} мес. · платеж ${money(contract.monthly_payment)} · наценка ${contract.interest_rate}%</p>
-      <p>Платежей: ${payments?.length || 0}</p>
+      <div class="item-row">
+        <strong>Финансы договора</strong>
+        <button type="button" class="secondary" id="printContractBtn">Печать</button>
+      </div>
+      ${renderContractFinanceLines(contract, product)}
+      <p class="muted contract-finance-meta">Срок: ${contract.term_months} мес. · платёж ${money(contract.monthly_payment)} ${contract.currency}</p>
+      <p class="muted contract-finance-meta">По графику: ${scheduleItems.length} платеж(ей) · отмечено оплаченными ${schedulePaid}${schedulePaid !== (payments?.length || 0) ? ` · записей в учёте ${payments?.length || 0}` : ""}</p>
+      ${contract.notes ? `<p class="muted">${escapeHtml(contract.notes)}</p>` : ""}
+    </div>
+    <div class="item" id="contractMessagesBlock">
+      <div class="item-row">
+        <strong>Сообщения клиенту</strong>
+        <span class="muted">WhatsApp / Telegram</span>
+      </div>
+      <div class="account section-gap">
+        <button type="button" class="secondary" data-load-messages="${contract.id}">Загрузить шаблоны</button>
+        <button type="button" class="secondary hidden" id="contractCopyWhatsAppBtn">Копировать WA</button>
+        <button type="button" class="secondary hidden" id="contractCopyTelegramBtn">Копировать TG</button>
+        <a class="pill success hidden" id="contractWhatsAppLink" target="_blank" rel="noopener">WhatsApp</a>
+      </div>
+      <pre id="contractMessagePreview" class="message-template muted">Нажмите «Загрузить шаблоны»</pre>
     </div>
     ${
       contract.status === "completed"
         ? existingReview
-          ? `<div class="item"><strong>Ваш отзыв о клиенте</strong><p>Оценка: ${existingReview.rating}/5</p><p>${existingReview.text || "Без комментария"}</p></div>`
+          ? `<div class="item"><strong>Ваш отзыв о клиенте</strong><p>Оценка: <span class="star-rating">${formatStarRating(existingReview.rating)}</span></p><p>${existingReview.text || "Без комментария"}</p></div>`
           : `<div class="item">
               <strong>Отзыв о клиенте</strong>
               <form id="clientReviewForm" class="form section-gap">
                 <input type="hidden" name="client_id" value="${client?.id || ""}" />
                 <input type="hidden" name="contract_id" value="${contract.id}" />
-                <label>Оценка
-                  <select name="rating" required>
-                    <option value="5">5 — отлично</option>
-                    <option value="4">4</option>
-                    <option value="3">3</option>
-                    <option value="2">2</option>
-                    <option value="1">1 — плохо</option>
-                  </select>
-                </label>
+                ${starRatingPickerHTML({ value: 5, allowZero: true })}
                 <label>Комментарий<textarea name="text" placeholder="Как прошла сделка с клиентом"></textarea></label>
                 <button type="submit">Оставить отзыв</button>
               </form>
@@ -2506,13 +5237,302 @@ function renderContractDetail() {
       clientReviews.length
         ? `<div class="item"><strong>Отзывы других продавцов</strong>${clientReviews
             .filter((review) => review.contract_id !== contract.id)
-            .map((review) => `<p>Оценка ${review.rating}/5 · ${review.text || "без комментария"}</p>`)
+            .map((review) => `<p><span class="star-rating">${formatStarRating(review.rating)}</span> · ${review.text || "без комментария"}</p>`)
             .join("") || "<p class='muted'>Пока только ваш отзыв.</p>"}</div>`
         : ""
     }
   `;
   bindEditButtons();
+  initStarRatingPickers(panel);
+  renderGuarantorEditPhoneInputs(gPhones);
+  $("addGuarantorEditPhoneBtn")?.addEventListener("click", () => {
+    const phones = collectGuarantorPhonesFromForm();
+    if (phones.length >= 5) {
+      showToast("Не более 5 телефонов", "warning");
+      return;
+    }
+    const wrap = $("guarantorEditPhonesWrap");
+    if (!wrap) return;
+    wrap.insertAdjacentHTML(
+      "beforeend",
+      `<label>Телефон ${phones.length + 1}<input data-guarantor-phone type="tel" placeholder="+7..." /></label>`,
+    );
+  });
+  $("guarantorEditForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = formData(event.target);
+    const phones = collectGuarantorPhonesFromForm();
+    if (phones.length > 5) {
+      showToast("Не более 5 телефонов", "warning");
+      return;
+    }
+    try {
+      await api(`/api/contracts/${contract.id}/guarantor`, {
+        method: "PUT",
+        body: JSON.stringify({
+          first_name: data.first_name,
+          last_name: data.last_name,
+          phones,
+          phone: phones[0] || "",
+          passport: data.passport,
+          passport_issued_by: data.passport_issued_by,
+          passport_issue_date: data.passport_issue_date,
+          registration_address: data.registration_address,
+        }),
+      });
+      showToast("Поручитель сохранён", "success");
+      await loadContractDetail();
+    } catch (error) {
+      if (handleSubscriptionError(error)) return;
+      showToast(error.message, "danger");
+    }
+  });
   $("clientReviewForm")?.addEventListener("submit", submitClientReview);
+  $("printContractBtn")?.addEventListener("click", printContractDetail);
+  document.querySelector("[data-load-messages]")?.addEventListener("click", () => {
+    loadContractMessages(contract.id, true).catch((error) => showToast(error.message, "danger"));
+  });
+}
+
+async function loadFinanceData() {
+  return withLoading("Загрузка финансов…", async () => {
+  const month = $("dealMonthFilter")?.value || "";
+  const [cash, cards, deals] = await Promise.all([
+    api("/api/finance/cash"),
+    api("/api/finance/cards"),
+    api(`/api/finance/deals${month ? `?month=${month}` : ""}`),
+  ]);
+  state.cashOverview = cash;
+  state.cardOverview = cards;
+  state.dealAnalytics = deals;
+  renderFinance();
+  renderMessageContractSelect();
+  });
+}
+
+function setFinanceTab(tab) {
+  state.financeTab = tab;
+  document.querySelectorAll("[data-finance-tab]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.financeTab === tab);
+  });
+  const panels = {
+    cash: "financePanelCash",
+    cards: "financePanelCards",
+    deals: "financePanelDeals",
+    messages: "financePanelMessages",
+  };
+  Object.entries(panels).forEach(([key, id]) => {
+    $(id)?.classList.toggle("hidden", key !== tab);
+  });
+  if (tab === "messages") {
+    const contractId = $("messageContractSelect")?.value;
+    if (contractId) {
+      loadContractMessages(contractId, false).catch((error) => showToast(error.message, "danger"));
+    }
+  }
+}
+
+function renderFinance() {
+  renderCashPanel();
+  renderCardsPanel();
+  renderDealsPanel();
+}
+
+function statCard(label, value, intLike) {
+  return `<div class="investor-stat-card"><span class="muted">${label}</span><strong>${intLike ? formatAmount(value, 0) : money(value)}</strong></div>`;
+}
+
+function renderCashPanel() {
+  const o = state.cashOverview;
+  if (!o || !$("cashMetrics")) return;
+  $("cashOpeningBalance").value = Number(o.opening_balance || 0);
+  $("cashMetrics").innerHTML = [
+    statCard("Касса", o.balance, false),
+    statCard("Взяли", o.taken, false),
+    statCard("Положили", o.deposited, false),
+    statCard("Сегодня (план)", o.today_plan_amount, false),
+    statCard("Сегодня (факт)", o.today_fact_amount, false),
+    statCard("Активных дог.", o.contracts_active, true),
+  ].join("");
+  const kindLabel = { in: "Положили", out: "Взяли", transfer: "Перевод" };
+  $("cashEntriesList").innerHTML =
+    (o.entries || [])
+      .map(
+        (entry) => `
+        <div class="item">
+          <div class="item-row">
+            <strong>${kindLabel[entry.kind] || entry.kind}</strong>
+            <span>${money(entry.amount)}</span>
+          </div>
+          <span class="muted">${new Date(entry.created_at).toLocaleString("ru-RU")}${entry.description ? ` · ${escapeHtml(entry.description)}` : ""}</span>
+        </div>
+      `,
+      )
+      .join("") || `<div class="empty">Операций по кассе пока нет.</div>`;
+}
+
+function renderCardsPanel() {
+  const o = state.cardOverview;
+  if (!o || !$("cardMetrics")) return;
+  $("cardMetrics").innerHTML = [
+    statCard("Приход", o.total_income, false),
+    statCard("Расход", o.total_expense, false),
+    statCard("Переводы", o.total_transfers, false),
+    statCard("Итого", o.net, false),
+  ].join("");
+  $("cardEntriesTable").innerHTML = `
+    <table>
+      <thead><tr><th>Дата</th><th>Карта</th><th>Прибыль</th><th>Расход</th><th>Переводы</th><th>Прим.</th></tr></thead>
+      <tbody>
+        ${(o.entries || [])
+          .map(
+            (e) => `<tr>
+              <td>${e.date}</td>
+              <td>${escapeHtml(e.card_label || "—")}</td>
+              <td>${money(e.income)}</td>
+              <td>${money(e.expense)}</td>
+              <td>${money(e.transfers)}</td>
+              <td>${escapeHtml(e.notes || "")}</td>
+            </tr>`,
+          )
+          .join("")}
+      </tbody>
+    </table>
+  ` || `<div class="empty">Записей по картам нет.</div>`;
+}
+
+function renderDealsPanel() {
+  const data = state.dealAnalytics;
+  if (!data || !$("dealAnalyticsTable")) return;
+  const totals = data.totals || {};
+  $("dealTotals").innerHTML = [
+    statCard("Сделок", totals.contracts, true),
+    statCard("Доход", totals.revenue, false),
+    statCard("Себестоимость", totals.cost, false),
+    `<div class="investor-stat-card"><span class="muted">Маржа %</span><strong>${formatAmount(totals.margin_percent || 0, 1)}%</strong></div>`,
+  ].join("");
+  $("dealAnalyticsTable").innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>№</th><th>Клиент</th><th>Товар</th><th>Дата</th>
+          <th>Доход</th><th>Себест.</th><th>%</th><th>Взнос</th><th>Остаток</th><th>Статус</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${(data.rows || [])
+          .map(
+            (row) => `<tr>
+              <td>${escapeHtml(row.number)}</td>
+              <td>${escapeHtml(row.client_name)}</td>
+              <td>${escapeHtml(row.product_name)}</td>
+              <td>${row.deal_date}</td>
+              <td>${money(row.revenue)}</td>
+              <td>${money(row.cost)}</td>
+              <td>${formatAmount(row.margin_percent, 1)}%</td>
+              <td>${money(row.discount)}</td>
+              <td>${money(row.remaining_amount)}</td>
+              <td>${pill(row.status)}</td>
+            </tr>`,
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderMessageContractSelect() {
+  const select = $("messageContractSelect");
+  if (!select) return;
+  const prev = select.value;
+  select.innerHTML = `<option value="">— выберите договор —</option>${state.contracts
+    .map((c) => {
+      const client = state.clients.find((cl) => cl.id === c.client_id);
+      const label = `${c.number} · ${client ? `${client.first_name} ${client.last_name}` : ""}`.trim();
+      return `<option value="${c.id}">${escapeHtml(label)}</option>`;
+    })
+    .join("")}`;
+  if (prev) select.value = prev;
+}
+
+async function loadContractMessages(contractId, inCard) {
+  if (!contractId) return;
+  const data = await api(`/api/finance/messages/${contractId}`);
+  state.contractMessages = data;
+  if (inCard) {
+    const preview = $("contractMessagePreview");
+    if (preview) preview.textContent = data.whatsapp || "";
+    const waBtn = $("contractCopyWhatsAppBtn");
+    const tgBtn = $("contractCopyTelegramBtn");
+    const waLink = $("contractWhatsAppLink");
+    waBtn?.classList.remove("hidden");
+    tgBtn?.classList.remove("hidden");
+    const client = state.clients.find((c) => c.id === state.contractDetail?.contract?.client_id);
+    if (client?.phone && waLink) {
+      const phone = client.phone.replace(/\D/g, "");
+      waLink.href = `https://wa.me/${phone}?text=${encodeURIComponent(data.whatsapp || "")}`;
+      waLink.classList.remove("hidden");
+    }
+    waBtn?.replaceWith(waBtn.cloneNode(true));
+    tgBtn?.replaceWith(tgBtn.cloneNode(true));
+    $("contractCopyWhatsAppBtn")?.addEventListener("click", () => copyText(data.whatsapp));
+    $("contractCopyTelegramBtn")?.addEventListener("click", () => copyText(data.telegram));
+  }
+  if ($("whatsappTemplate")) $("whatsappTemplate").textContent = data.whatsapp || "";
+  if ($("telegramTemplate")) $("telegramTemplate").textContent = data.telegram || "";
+  const client = state.clients.find((c) => c.id === state.contracts.find((x) => x.id === contractId)?.client_id);
+  const waOpen = $("whatsappOpenLink");
+  if (waOpen && client?.phone) {
+    const phone = client.phone.replace(/\D/g, "");
+    waOpen.href = `https://wa.me/${phone}?text=${encodeURIComponent(data.whatsapp || "")}`;
+    waOpen.classList.remove("hidden");
+  } else if (waOpen) {
+    waOpen.classList.add("hidden");
+  }
+}
+
+function copyText(text) {
+  if (!text) return;
+  navigator.clipboard.writeText(text).then(
+    () => showToast("Скопировано", "success"),
+    () => showToast("Не удалось скопировать", "danger"),
+  );
+}
+
+function printContractDetail() {
+  const detail = state.contractDetail;
+  if (!detail) return;
+  const { contract, client, product, merchant, schedule } = detail;
+  const scheduleRows = (schedule || [])
+    .map(
+      (item) =>
+        `<tr><td>${item.installment_number}</td><td>${item.due_date}</td><td>${money(item.total_amount)}</td><td>${item.status}</td></tr>`,
+    )
+    .join("");
+  const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Договор ${escapeHtml(contract.number)}</title>
+    <style>body{font-family:system-ui,sans-serif;padding:24px;color:#111}h1{font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}td,th{border:1px solid #ccc;padding:8px;text-align:left}th{background:#f4f4f4}</style></head><body>
+    <h1>Договор рассрочки ${escapeHtml(contract.number)}</h1>
+    <p><strong>Покупатель:</strong> ${escapeHtml(`${client?.first_name || ""} ${client?.last_name || ""}`)}</p>
+    <p>Телефон: ${escapeHtml(client?.phone || "—")} · Паспорт: ${escapeHtml(client?.passport || "—")}</p>
+    <p>Адрес: ${escapeHtml(client?.address || client?.registration_address || "—")}</p>
+    <p><strong>Товар:</strong> ${escapeHtml(product?.name || "—")}</p>
+    <p>Себестоимость: ${contractCostPrice(product) > 0 ? `${money(product.cost)} ₽` : "—"} · рассрочка ${money(contractSellingPrice(contract, product))} ₽</p>
+    <p>Первый взнос: ${money(contract.down_payment)} ₽ · к оплате в рассрочку ${money(contract.total_amount)} ₽</p>
+    <p>Оплачено: ${money(contract.total_paid)} ₽ · остаток ${money(contract.remaining_amount)} ₽ · срок ${contract.term_months} мес.</p>
+    <p><strong>Продавец:</strong> ${escapeHtml(merchant?.name || "—")}</p>
+    ${contract.notes ? `<p><strong>Заметки:</strong> ${escapeHtml(contract.notes)}</p>` : ""}
+    <h2>График платежей</h2>
+    <table><thead><tr><th>№</th><th>Дата</th><th>Сумма</th><th>Статус</th></tr></thead><tbody>${scheduleRows}</tbody></table>
+    </body></html>`;
+  const win = window.open("", "_blank", "noopener,noreferrer");
+  if (!win) {
+    showToast("Разрешите всплывающие окна для печати", "warning");
+    return;
+  }
+  win.document.write(html);
+  win.document.close();
+  win.focus();
+  win.print();
 }
 
 async function submitClientReview(event) {
@@ -2611,11 +5631,19 @@ function table(headers, rows, emptyText) {
 }
 
 function bindNavigation() {
-  document.querySelectorAll("[data-page]").forEach((button) => {
-    button.addEventListener("click", () => navigate(button.dataset.page));
-  });
-  document.querySelectorAll("[data-go]").forEach((button) => {
-    button.addEventListener("click", () => navigate(button.dataset.go));
+  if (bindNavigation.bound) return;
+  bindNavigation.bound = true;
+  document.addEventListener("click", (event) => {
+    const pageBtn = event.target.closest("[data-page]");
+    if (pageBtn?.closest("#nav")) {
+      navigate(pageBtn.dataset.page);
+      closeMobileNav();
+      return;
+    }
+    const goBtn = event.target.closest("[data-go]");
+    if (goBtn) {
+      navigate(goBtn.dataset.go);
+    }
   });
 }
 
@@ -2670,6 +5698,27 @@ function bindFilePickers() {
       $(labelID).textContent = warning ? `${file.name} — ${warning}` : file.name;
     });
   });
+  bindFileSourceButtons();
+}
+
+function triggerFileInput(inputId, source) {
+  const input = $(inputId);
+  if (!input) return;
+  if (source === "camera") {
+    input.setAttribute("capture", "environment");
+  } else {
+    input.removeAttribute("capture");
+  }
+  input.value = "";
+  input.click();
+}
+
+function bindFileSourceButtons() {
+  document.querySelectorAll(".file-source-btn[data-file-input]").forEach((button) => {
+    button.addEventListener("click", () => {
+      triggerFileInput(button.dataset.fileInput, button.dataset.fileSource || "gallery");
+    });
+  });
 }
 
 function passportImageSizeWarning(file) {
@@ -2718,25 +5767,64 @@ function countPassportFilled(extracted) {
 }
 
 function bindForms() {
-  $("loginForm").addEventListener("submit", async (event) => {
+  $("showClientRegister")?.addEventListener("click", () => showAuthForm("clientRegisterForm"));
+  $("backToLoginFromClient")?.addEventListener("click", () => showAuthForm("loginForm"));
+
+  $("clientRegisterForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
-      const response = await api("/api/auth/login", {
+      const response = await api("/api/auth/register-client", {
         method: "POST",
         body: JSON.stringify(formData(event.target)),
       });
       applyAuthResponse(response);
-      if (response.needs_email_verification) {
-        showToast("Войдите и подтвердите Gmail для начала работы", "warning");
-      } else {
-        markFreshLogin();
-        await refreshAll();
-        showToast("Вход выполнен", "success");
-        maybeShowTrialWelcome();
-      }
+      markFreshLogin();
+      await refreshAll();
+      showToast("Регистрация выполнена", "success");
     } catch (error) {
-      showToast(`Ошибка входа: ${error.message}`, "danger");
+      showToast(`Ошибка: ${error.message}`, "danger");
     }
+  });
+
+  const runLogin = async (form) => {
+    if (!form) return;
+    setLoginFormMessage("");
+    const submitBtn = $("loginSubmitBtn");
+    setButtonLoading(submitBtn, true);
+    try {
+      const payload = formData(form);
+      const email = String(payload.email || "").trim();
+      const password = String(payload.password || "");
+      if (!email || !password) {
+        setLoginFormMessage("Введите email и пароль.", "warning");
+        return;
+      }
+      const mfaCode = String(payload.mfa_code || "").trim();
+      const response = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password, mfa_code: mfaCode }),
+        timeoutMs: 30000,
+      });
+      await finalizeLogin(response);
+    } catch (error) {
+      if (error.code === "mfa_required" || error.payload?.error === "mfa_required") {
+        const mfaEl = $("loginMfaField");
+        if (mfaEl) mfaEl.classList.remove("hidden");
+        setLoginFormMessage("Введите код из приложения аутентификатора", "warning");
+        return;
+      }
+      const msg = error.message || "Не удалось войти";
+      setLoginFormMessage(msg, "danger");
+      showToast(`Ошибка входа: ${msg}`, "danger", 8000);
+    } finally {
+      setButtonLoading(submitBtn, false);
+    }
+  };
+
+  $("loginForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    await runLogin(event.target);
   });
 
   $("forgotPasswordForm")?.addEventListener("submit", async (event) => {
@@ -2933,13 +6021,27 @@ function bindForms() {
     }
   });
 
+  $("investorForm")?.querySelectorAll('input[name="income_mode"]').forEach((input) => {
+    input.addEventListener("change", () => syncInvestorIncomeModeForm($("investorForm"), input.value));
+  });
+  syncInvestorIncomeModeForm($("investorForm"), "profit_percent");
+
+  $("investorEditForm")?.querySelectorAll('input[name="income_mode"]').forEach((input) => {
+    input.addEventListener("change", () => syncInvestorIncomeModeForm($("investorEditForm"), input.value));
+  });
+
   $("investorForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = formData(event.target);
     const name = String(data.name || "").trim();
     const email = String(data.email || "").trim();
+    const mode = data.income_mode || "profit_percent";
     if (/@example\.com$/i.test(email) || /^investor\s+one$/i.test(name)) {
       showToast("Укажите реальные имя и email (не демо-значения из подсказки формы)", "warning");
+      return;
+    }
+    if (mode === "fixed_amount" && numberOrZero(data.fixed_income_amount) <= 0) {
+      showToast("Укажите фиксированную сумму дохода", "warning");
       return;
     }
     try {
@@ -2950,6 +6052,9 @@ function bindForms() {
           email: data.email,
           phone: data.phone,
           balance: numberOrZero(data.balance),
+          income_mode: mode,
+          default_income_percent: numberOrZero(data.default_income_percent) || 100,
+          fixed_income_amount: numberOrZero(data.fixed_income_amount),
         }),
       });
       event.target.reset();
@@ -2988,16 +6093,49 @@ function bindForms() {
     }
   });
 
+  $("addGuarantorPhoneBtn")?.addEventListener("click", () => {
+    const phones = collectGuarantorPhonesFromForm();
+    if (phones.length >= 5) {
+      showToast("Не более 5 телефонов поручителя", "warning");
+      return;
+    }
+    renderGuarantorPhoneInputs([...phones, ""]);
+  });
+
   $("contractForm").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (collectGuarantorPhonesFromForm().length > 5) {
+      showToast("Не более 5 телефонов поручителя", "warning");
+      return;
+    }
+    if (state.contractWizardStep < CONTRACT_WIZARD_STEPS.length) {
+      const err = validateContractWizardStep(state.contractWizardStep);
+      if (err) {
+        showToast(err, "warning");
+        return;
+      }
+      setContractWizardStep(state.contractWizardStep + 1);
+      return;
+    }
+    for (let step = 1; step < CONTRACT_WIZARD_STEPS.length; step += 1) {
+      const err = validateContractWizardStep(step);
+      if (err) {
+        setContractWizardStep(step);
+        showToast(err, "warning");
+        return;
+      }
+    }
     if (!canCreateContract()) {
       showToast(`Пробный лимит исчерпан. Оформите тариф ${subscriptionPriceLabel()}/мес.`, "warning");
       navigate("settings");
       return;
     }
     const data = formData(event.target);
+    const submitBtn = $("contractWizardSubmit");
+    beginLoading("Создание договора…");
+    setButtonLoading(submitBtn, true);
     try {
-      const contract = await api("/api/contracts", {
+      const created = await api("/api/contracts", {
         method: "POST",
         body: JSON.stringify({
           client_id: canUseGlobalClientSearch() ? data.client_id : "",
@@ -3009,7 +6147,21 @@ function bindForms() {
             passport_issued_by: data.client_passport_issued_by,
             passport_issue_date: data.client_passport_issue_date,
             address: data.client_address,
+            seller_notes: $("contractClientSellerNotes")?.value || "",
           },
+          guarantor: (() => {
+            const phones = collectGuarantorPhonesFromForm();
+            return {
+              first_name: data.guarantor_first_name,
+              last_name: data.guarantor_last_name,
+              phones,
+              phone: phones[0] || "",
+              passport: data.guarantor_passport,
+              passport_issued_by: data.guarantor_passport_issued_by,
+              passport_issue_date: data.guarantor_passport_issue_date,
+              registration_address: data.guarantor_registration_address,
+            };
+          })(),
           product_id: data.product_id,
           adhoc_product_name: data.adhoc_product_name,
           adhoc_product_price: numberOrZero(data.adhoc_product_price),
@@ -3018,18 +6170,28 @@ function bindForms() {
           term_months: numberOrZero(data.term_months),
           down_payment: numberOrZero(data.down_payment),
           interest_rate: numberOrZero(data.interest_rate),
-          credit_limit: numberOrZero(data.credit_limit),
+          credit_limit: creditLimitOrDefault(data.credit_limit),
           notes: data.notes,
         }),
       });
+      const contract = created.contract || created;
       state.selectedContractId = contract.id;
       localStorage.setItem("installment_contract", contract.id);
-      await refreshAll();
-      showToast("Договор создан", "success");
-      showContractForm(false);
+      setLoadingMessage("Обновление списков…");
+      await refreshAll({ silent: true });
+      const scopeMsg =
+        created.client_scope === "global_pending" || created.client_global_status === "pending"
+          ? " Клиент на проверке для общей базы — вы уже можете с ним работать."
+          : "";
+      showToast(`Договор создан${scopeMsg}`, "success");
+      navigate("contracts");
+      loadContractDetail().catch((error) => showToast(error.message, "danger"));
     } catch (error) {
       if (handleSubscriptionError(error)) return;
       showToast(`Ошибка договора: ${error.message}`, "danger");
+    } finally {
+      setButtonLoading(submitBtn, false);
+      endLoading();
     }
   });
 
@@ -3042,7 +6204,7 @@ function bindForms() {
         body: JSON.stringify({
           client_id: data.client_id,
           requested_amount: numberOrZero(data.requested_amount),
-          credit_limit: numberOrZero(data.credit_limit),
+          credit_limit: creditLimitOrDefault(data.credit_limit),
         }),
       });
       $("scoringResult").className = "item";
@@ -3111,23 +6273,32 @@ function bindForms() {
     }
   });
 
+  $("deleteInvestorBtn")?.addEventListener("click", () => {
+    const investorId = $("editInvestorId")?.value;
+    if (investorId) removeInvestor(investorId);
+  });
+
   $("investorEditForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = formData(event.target);
     try {
+      const mode = data.income_mode || "profit_percent";
       const updated = await api(`/api/investors/${data.id}`, {
         method: "PUT",
         body: JSON.stringify({
           name: data.name,
           email: data.email,
           phone: data.phone,
+          income_mode: mode,
+          default_income_percent: numberOrZero(data.default_income_percent) || 100,
+          fixed_income_amount: numberOrZero(data.fixed_income_amount),
         }),
       });
       const idx = state.investors.findIndex((item) => item.id === data.id);
       if (idx >= 0) state.investors[idx] = updated;
       $("investorFundsSummary").innerHTML = investorFundsHTML(updated);
       renderInvestors();
-      showToast("Контакты инвестора обновлены", "success");
+      showToast("Инвестор обновлён", "success");
       if (state.selectedContractId) await loadContractDetail();
     } catch (error) {
       showToast(`Ошибка инвестора: ${error.message}`, "danger");
@@ -3179,68 +6350,272 @@ function bindForms() {
     }
   });
 
-  $("clientEditForm").addEventListener("submit", async (event) => {
+  $("clientCardEditForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = formData(event.target);
+    const phones = collectClientPhonesFromForm();
+    if (phones.length > 5) {
+      showToast("Не более 5 телефонов", "warning");
+      return;
+    }
     try {
-      await api(`/api/clients/${data.id}`, {
+      const response = await api(`/api/clients/${data.id}`, {
         method: "PUT",
         body: JSON.stringify({
           email: data.email,
           first_name: data.first_name,
           last_name: data.last_name,
-          phone: data.phone,
+          phones,
+          phone: phones[0] || "",
           passport: data.passport,
+          passport_issued_by: data.passport_issued_by,
+          passport_issue_date: data.passport_issue_date,
+          registration_address: data.registration_address,
           address: data.address,
+          notes: data.notes,
+          seller_notes: $("clientCardSellerNotes")?.value || "",
         }),
       });
-      $("clientModal").classList.add("hidden");
-      showToast("Клиент обновлен", "success");
+      showToast(response.message || "Сохранено", response.pending_change ? "warning" : "success");
       await refreshAll();
+      await openClientCard(data.id);
       if (state.selectedContractId) await loadContractDetail();
     } catch (error) {
-      showToast(`Ошибка клиента: ${error.message}`, "danger");
+      if (error.code === "subscription_required" || error.status === 402) {
+        showToast(error.message || `Нужен тариф ${subscriptionPriceLabel()}/мес`, "warning");
+      } else {
+        showToast(`Ошибка клиента: ${error.message}`, "danger");
+      }
     }
+  });
+
+  $("clientWallReviewForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = formData(event.target);
+    try {
+      await api(`/api/clients/${data.client_id}/reviews`, {
+        method: "POST",
+        body: JSON.stringify({
+          rating: numberOrZero(data.rating),
+          text: data.text,
+        }),
+      });
+      event.target.reset();
+      $("clientWallClientId").value = data.client_id;
+      updateStarPickerDisplay(event.target.querySelector(".star-rating-picker"), 5);
+      showToast("Отзыв опубликован", "success");
+      await refreshAll();
+      if (state.selectedClientId) await openClientCard(state.selectedClientId);
+    } catch (error) {
+      if (error.code === "subscription_required" || error.status === 402) {
+        showToast(error.message || `Нужен тариф ${subscriptionPriceLabel()}/мес`, "warning");
+      } else {
+        showToast(error.message, "danger");
+      }
+    }
+  });
+
+  $("addClientPhoneBtn")?.addEventListener("click", () => {
+    const phones = collectClientPhonesFromForm();
+    if (phones.length >= 5) {
+      showToast("Не более 5 телефонов", "warning");
+      return;
+    }
+    renderClientPhoneInputs([...phones, ""]);
   });
 
   $("importExcelForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const file = $("importExcelFile").files[0];
     if (!file) return;
+    const submitBtn = event.target.querySelector('button[type="submit"]');
     const body = new FormData();
     body.append("file", file);
+    beginLoading("Импорт Excel…");
+    setButtonLoading(submitBtn, true);
     try {
+      await ensureCSRF();
+      const headers = {};
+      if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+      if (state.token) headers.Authorization = `Bearer ${state.token}`;
       const response = await fetch("/api/import/excel", {
         method: "POST",
-        headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+        credentials: "same-origin",
+        headers,
         body,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Ошибка импорта");
+      const text = await response.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new Error(text.slice(0, 200) || `HTTP ${response.status}`);
+        }
+      }
+      if (!response.ok) {
+        const err = new Error(translateApiError(data?.message || data?.error || "Ошибка импорта"));
+        err.code = data?.error;
+        err.status = response.status;
+        err.payload = data;
+        throw err;
+      }
+      setLoadingMessage("Применение на платформе…");
       $("importExcelResult").className = "item";
-      $("importExcelResult").innerHTML = `<strong>Импорт выполнен</strong><pre>${JSON.stringify(data.imported, null, 2)}</pre>`;
-      await refreshAll();
+      if (data.format === "rasul") {
+        const imp = data.imported || {};
+        const warnings = (imp.warnings || []).slice(0, 8);
+        $("importExcelResult").innerHTML = `
+          <strong>Импорт «Расул» выполнен</strong>
+          <p>Инвесторов: ${imp.investors || 0} новых${imp.investors_updated ? `, ${imp.investors_updated} обновлено` : ""} · клиентов: ${imp.clients || 0} новых, всего в базе ${imp.clients_linked ?? imp.clients ?? 0} · товаров: ${imp.products || 0} · договоров: ${imp.contracts || 0} · платежей: ${imp.payments || 0}${imp.skipped ? ` · пропущено (уже в базе): ${imp.skipped}` : ""}</p>
+          ${warnings.length ? `<p class="muted">Предупреждения: ${warnings.map((w) => escapeHtml(w)).join("; ")}</p>` : ""}
+        `;
+      } else {
+        $("importExcelResult").innerHTML = `<strong>Стандартный импорт выполнен</strong><pre>${JSON.stringify(data.imported, null, 2)}</pre>`;
+      }
+      await refreshAll({ silent: true });
       showToast("Excel импортирован", "success");
     } catch (error) {
-      showToast(`Ошибка Excel: ${error.message}`, "danger");
+      if (handleSubscriptionError(error)) return;
+      showToast(`Ошибка Excel: ${translateApiError(error.message)}`, "danger", 12000);
+    } finally {
+      setButtonLoading(submitBtn, false);
+      endLoading();
     }
   });
+
+  mountClientWallStarRating();
 }
 
 $("logoutBtn").addEventListener("click", logout);
 $("refreshBtn").addEventListener("click", () => refreshAll().then(() => showToast("Данные обновлены", "success")).catch((error) => showToast(error.message, "danger")));
 $("loadNotificationsBtn").addEventListener("click", () => refreshAll().then(() => showToast("Уведомления обновлены", "success")).catch((error) => showToast(error.message, "danger")));
+$("loadSupportReportsBtn")?.addEventListener("click", () =>
+  loadSupportReports().then(() => showToast("Отчёты обновлены", "success")).catch((error) => showToast(translateApiError(error.message), "danger")),
+);
+
+document.querySelectorAll("[data-notification-filter]").forEach((button) => {
+  button.addEventListener("click", () => {
+    document.querySelectorAll("[data-notification-filter]").forEach((b) => b.classList.remove("active"));
+    button.classList.add("active");
+    state.notificationFilter = button.dataset.notificationFilter;
+    renderNotifications();
+  });
+});
+
+document.querySelectorAll("[data-ops-filter]").forEach((button) => {
+  button.addEventListener("click", () => {
+    document.querySelectorAll("[data-ops-filter]").forEach((b) => b.classList.remove("active"));
+    button.classList.add("active");
+    state.opsFilter = button.dataset.opsFilter;
+    renderDashboardOpsList();
+  });
+});
+
+document.querySelectorAll("[data-finance-tab]").forEach((button) => {
+  button.addEventListener("click", () => setFinanceTab(button.dataset.financeTab));
+});
+
+$("cashEntryForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const data = formData(event.target);
+  try {
+    await api("/api/finance/cash", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: data.kind,
+        amount: numberOrZero(data.amount),
+        description: data.description,
+      }),
+    });
+    event.target.reset();
+    await loadFinanceData();
+    showToast("Операция по кассе записана", "success");
+  } catch (error) {
+    if (handleSubscriptionError(error)) return;
+    showToast(error.message, "danger");
+  }
+});
+
+$("cashOpeningForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const data = formData(event.target);
+  try {
+    await api("/api/finance/cash/opening", {
+      method: "PUT",
+      body: JSON.stringify({ opening_balance: numberOrZero(data.opening_balance) }),
+    });
+    await loadFinanceData();
+    showToast("Начальный остаток сохранён", "success");
+  } catch (error) {
+    if (handleSubscriptionError(error)) return;
+    showToast(error.message, "danger");
+  }
+});
+
+$("cardEntryForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const data = formData(event.target);
+  try {
+    await api("/api/finance/cards", {
+      method: "POST",
+      body: JSON.stringify({
+        date: data.date,
+        income: numberOrZero(data.income),
+        expense: numberOrZero(data.expense),
+        card_label: data.card_label,
+        transfers: numberOrZero(data.transfers),
+        notes: data.notes,
+      }),
+    });
+    event.target.reset();
+    await loadFinanceData();
+    showToast("Запись по карте добавлена", "success");
+  } catch (error) {
+    if (handleSubscriptionError(error)) return;
+    showToast(error.message, "danger");
+  }
+});
+
+$("dealMonthFilter")?.addEventListener("change", () => {
+  loadFinanceData().catch((error) => showToast(error.message, "danger"));
+});
+
+$("messageContractSelect")?.addEventListener("change", () => {
+  const id = $("messageContractSelect")?.value;
+  if (id) loadContractMessages(id, false).catch((error) => showToast(error.message, "danger"));
+});
+
+$("copyWhatsAppBtn")?.addEventListener("click", () => copyText(state.contractMessages?.whatsapp));
+$("copyTelegramBtn")?.addEventListener("click", () => copyText(state.contractMessages?.telegram));
 $("extractPassportBtn").addEventListener("click", extractPassport);
 $("exportExcelBtn").addEventListener("click", exportExcel);
 $("contractProduct").addEventListener("change", () => {
   applySelectedProductTerms();
   updateContractInvestorTotal();
 });
-$("contractTermMonths").addEventListener("change", updateMarkupForSelectedTerm);
-$("contractDownPayment")?.addEventListener("input", updateContractInvestorTotal);
-document.querySelector('[name="adhoc_product_price"]')?.addEventListener("input", updateContractInvestorTotal);
+$("contractTermMonths")?.addEventListener("input", () => {
+  updateMarkupForSelectedTerm();
+  onContractTermsFieldChange();
+});
+$("contractTermMonths")?.addEventListener("change", () => {
+  updateMarkupForSelectedTerm();
+  onContractTermsFieldChange();
+});
+$("contractDownPayment")?.addEventListener("input", () => {
+  onContractTermsFieldChange();
+});
+$("contractInterestRate")?.addEventListener("input", () => {
+  state.contractTermsManualMarkup = true;
+  renderContractTermPresets();
+  onContractTermsFieldChange();
+});
+document.querySelector('[name="adhoc_product_price"]')?.addEventListener("input", () => {
+  updateContractInvestorTotal();
+  onContractTermsFieldChange();
+});
 $("addContractInvestorRow")?.addEventListener("click", () => {
-  state.contractInvestorRows.push({ investor_id: "", amount: "", income_percent: 100 });
+  state.contractInvestorRows.push({ investor_id: "", amount: "", income_mode: "profit_percent", income_percent: 100, fixed_income_amount: "" });
   renderContractInvestorRows();
 });
 $("contractClientSearch").addEventListener("input", () => {
@@ -3258,8 +6633,21 @@ $("contractProductSearch").addEventListener("input", () => {
   renderProductOptions();
   applySelectedProductTerms();
 });
-$("toggleContractFormBtn").addEventListener("click", () => showContractForm(true));
-$("closeContractFormBtn").addEventListener("click", () => showContractForm(false));
+$("contractWizardNext")?.addEventListener("click", () => {
+  const err = validateContractWizardStep(state.contractWizardStep);
+  if (err) {
+    showToast(err, "warning");
+    return;
+  }
+  setContractWizardStep(state.contractWizardStep + 1);
+});
+
+$("contractWizardBack")?.addEventListener("click", () => {
+  setContractWizardStep(state.contractWizardStep - 1);
+});
+
+$("toggleContractFormBtn").addEventListener("click", () => openContractCreatePage());
+$("closeContractFormBtn").addEventListener("click", () => closeContractCreatePage());
 $("closeContractDetailBtn").addEventListener("click", closeContractDetail);
 $("toggleSidebarBtn").addEventListener("click", toggleSidebar);
 $("mobileMenuBtn")?.addEventListener("click", toggleMobileNav);
@@ -3275,10 +6663,48 @@ $("toggleContractFiltersBtn").addEventListener("click", () => {
   $("contractFilters").classList.toggle("hidden", !state.contractFiltersOpen);
 });
 $("contractSearch").addEventListener("input", renderContracts);
-$("contractStatusFilter").addEventListener("change", renderContracts);
+$("contractStatusFilter")?.addEventListener("change", () => {
+  loadContractsPage(1).catch((err) => showToast(translateApiError(err.message), "danger"));
+});
 $("contractMinRemaining").addEventListener("input", renderContracts);
 $("contractMaxRemaining").addEventListener("input", renderContracts);
+$("contractsPrevPage")?.addEventListener("click", () => {
+  const p = state.contractsPagination?.page || 1;
+  if (p > 1) loadContractsPage(p - 1).catch((err) => showToast(translateApiError(err.message), "danger"));
+});
+$("contractsNextPage")?.addEventListener("click", () => {
+  const p = state.contractsPagination?.page || 1;
+  const pages = Math.ceil((state.contractsPagination?.total || 0) / contractsListPageLimit());
+  if (p < pages) loadContractsPage(p + 1).catch((err) => showToast(translateApiError(err.message), "danger"));
+});
+let contractsListLimitSnapshot = contractsListPageLimit();
+window.addEventListener("resize", () => {
+  const nextLimit = contractsListPageLimit();
+  if (nextLimit === contractsListLimitSnapshot) return;
+  contractsListLimitSnapshot = nextLimit;
+  if (state.page === "contracts" && isSellerUser() && platformReady()) {
+    loadContractsPage(1).catch(() => {});
+  }
+});
 $("paymentSearch").addEventListener("input", renderPayments);
+$("paymentsPrevPage")?.addEventListener("click", () => {
+  const p = state.paymentsPagination?.page || 1;
+  if (p > 1) loadPaymentsPage(p - 1).catch((err) => showToast(translateApiError(err.message), "danger"));
+});
+$("paymentsNextPage")?.addEventListener("click", () => {
+  const p = state.paymentsPagination?.page || 1;
+  const pages = Math.ceil((state.paymentsPagination?.total || 0) / (state.paymentsPagination?.limit || 50));
+  if (p < pages) loadPaymentsPage(p + 1).catch((err) => showToast(translateApiError(err.message), "danger"));
+});
+$("clientsPrevPage")?.addEventListener("click", () => {
+  const p = state.clientsPagination?.page || 1;
+  if (p > 1) loadClientsPage(p - 1).catch((err) => showToast(translateApiError(err.message), "danger"));
+});
+$("clientsNextPage")?.addEventListener("click", () => {
+  const p = state.clientsPagination?.page || 1;
+  const pages = Math.ceil((state.clientsPagination?.total || 0) / (state.clientsPagination?.limit || 50));
+  if (p < pages) loadClientsPage(p + 1).catch((err) => showToast(translateApiError(err.message), "danger"));
+});
 $("closeInvestorModalBtn").addEventListener("click", () => $("investorModal").classList.add("hidden"));
 
 $("investorForecastMonths")?.addEventListener("change", () => {
@@ -3286,23 +6712,25 @@ $("investorForecastMonths")?.addEventListener("change", () => {
 });
 $("closeMerchantModalBtn").addEventListener("click", () => $("merchantModal").classList.add("hidden"));
 $("closeProductModalBtn").addEventListener("click", () => $("productModal").classList.add("hidden"));
-$("closeClientModalBtn").addEventListener("click", () => $("clientModal").classList.add("hidden"));
+$("closeClientCardModalBtn")?.addEventListener("click", () => $("clientCardModal")?.classList.add("hidden"));
 
 async function exportExcel() {
-  const response = await fetch("/api/export/excel", {
-    headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+  return withLoading("Формирование Excel…", async () => {
+    const response = await fetch("/api/export/excel", {
+      headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+    });
+    if (!response.ok) {
+      showToast("Не удалось скачать Excel", "danger");
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "installment-export.xlsx";
+    link.click();
+    URL.revokeObjectURL(url);
   });
-  if (!response.ok) {
-    showToast("Не удалось скачать Excel", "danger");
-    return;
-  }
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "installment-export.xlsx";
-  link.click();
-  URL.revokeObjectURL(url);
 }
 
 async function extractPassport() {
@@ -3332,6 +6760,9 @@ async function extractPassport() {
   }
   $("passportResult").className = "empty";
   $("passportResult").textContent = "Распознаём паспорт…";
+  const ocrBtn = $("extractPassportBtn");
+  beginLoading("Распознавание паспорта…");
+  setButtonLoading(ocrBtn, true);
   try {
     const response = await fetch("/api/passport/extract", {
       method: "POST",
@@ -3361,6 +6792,9 @@ async function extractPassport() {
   } catch (error) {
     showToast(`Ошибка: ${error.message}`, "danger");
     $("passportResult").textContent = error.message;
+  } finally {
+    setButtonLoading(ocrBtn, false);
+    endLoading();
   }
 }
 
@@ -3399,30 +6833,324 @@ function bindTrialNotifications() {
 }
 
 window.addEventListener("hashchange", () => {
+  const token = publicTokenFromLocation();
+  if (token) {
+    renderPublicInstallmentView(token);
+    return;
+  }
+  document.body.classList.remove("public-mode");
   const page = pageFromLocation();
   if (!isValidPage(page) || page === state.page) return;
-  if (state.token && state.user && platformReady(state.user) && !canAccessPage(page, state.user)) {
+  if (state.user && platformReady(state.user) && !canAccessPage(page, state.user)) {
+    navigate(defaultPageForUser(state.user), { skipURL: true });
     return;
   }
   navigate(page, { skipURL: true });
 });
 
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  localStorage.setItem(THEME_STORAGE_KEY, dark ? "dark" : "light");
+  const toggle = $("darkModeToggle");
+  if (toggle) toggle.checked = dark;
+}
+
+function initTheme() {
+  const saved = localStorage.getItem(THEME_STORAGE_KEY);
+  // Светлая тема по умолчанию; тёмная только если пользователь включил её в настройках.
+  applyTheme(saved === "dark" ? "dark" : "light");
+}
+
+function bindThemeToggle() {
+  $("darkModeToggle")?.addEventListener("change", (event) => {
+    applyTheme(event.target.checked ? "dark" : "light");
+  });
+}
+
+function filterCommandPages(query) {
+  const q = String(query || "")
+    .trim()
+    .toLowerCase();
+  return COMMAND_PAGES.map((item) => {
+    const hay = `${item.label} ${item.hint || ""} ${item.page || ""}`.toLowerCase();
+    const score = !q || hay.includes(q) ? (hay.startsWith(q) ? 2 : 1) : 0;
+    return { item, score };
+  })
+    .filter((row) => row.score > 0)
+    .map((row) => row.item);
+}
+
+function commandHitsFromSearchPayload(data) {
+  const mapHit = (hit) => {
+    if (hit.type === "client") {
+      return {
+        type: "client",
+        label: hit.label,
+        hint: hit.hint || "",
+        page: "clients",
+        clientId: hit.id,
+      };
+    }
+    if (hit.type === "contract") {
+      return {
+        type: "contract",
+        label: hit.label,
+        hint: hit.hint || "",
+        page: "contracts",
+        contractId: hit.id,
+      };
+    }
+    return null;
+  };
+  return [...(data?.clients || []), ...(data?.contracts || [])].map(mapHit).filter(Boolean);
+}
+
+function buildCommandIndexLocal(query) {
+  const q = String(query || "")
+    .trim()
+    .toLowerCase();
+  const items = [];
+  if (!isSellerUser() && !isAdminUser()) return items;
+  (state.clients || []).forEach((client) => {
+    const name = `${client.first_name || ""} ${client.last_name || ""}`.trim();
+    const hay = `${name} ${client.email || ""} ${client.phone || ""}`.toLowerCase();
+    if (q && !hay.includes(q)) return;
+    items.push({
+      type: "client",
+      label: name || client.email || "Клиент",
+      hint: client.phone || formatClientEmail(client.email),
+      page: "clients",
+      clientId: client.id,
+    });
+  });
+  (state.contracts || []).slice(0, 200).forEach((contract) => {
+    const hay = `${contract.number || ""} ${contract.status || ""}`.toLowerCase();
+    if (q && !hay.includes(q)) return;
+    items.push({
+      type: "contract",
+      label: `Договор ${contract.number || contract.id}`,
+      hint: contract.status || "",
+      page: "contracts",
+      contractId: contract.id,
+    });
+  });
+  return items.slice(0, 8);
+}
+
+let commandSearchTimer = null;
+let commandSearchSeq = 0;
+let commandFocusIdx = 0;
+
+function setCommandFocus(idx) {
+  const list = $("commandPaletteResults");
+  const buttons = list?.querySelectorAll("button[data-cmd-idx]");
+  if (!buttons?.length) return;
+  commandFocusIdx = Math.max(0, Math.min(idx, buttons.length - 1));
+  buttons.forEach((btn, i) => btn.classList.toggle("focused", i === commandFocusIdx));
+  buttons[commandFocusIdx]?.scrollIntoView({ block: "nearest" });
+}
+
+async function renderCommandResults(query) {
+  const list = $("commandPaletteResults");
+  if (!list) return;
+  const q = String(query || "").trim();
+  const qLower = q.toLowerCase();
+  let items = filterCommandPages(q);
+
+  if (q.length >= 2 && (isSellerUser() || isAdminUser()) && state.token) {
+    list.innerHTML = `<li><span class="muted">Поиск…</span></li>`;
+    const seq = ++commandSearchSeq;
+    try {
+      const data = await api(`/api/search?q=${encodeURIComponent(q)}&limit=8`);
+      if (seq !== commandSearchSeq) return;
+      items = [...items, ...commandHitsFromSearchPayload(data)];
+    } catch {
+      if (seq !== commandSearchSeq) return;
+      items = [...items, ...buildCommandIndexLocal(q)];
+    }
+  } else if (q.length >= 1 && (isSellerUser() || isAdminUser())) {
+    items = [...items, ...buildCommandIndexLocal(q)];
+  }
+
+  items = items
+    .map((item) => {
+      const hay = `${item.label} ${item.hint || ""} ${item.page || ""}`.toLowerCase();
+      const score = !qLower || hay.includes(qLower) ? (hay.startsWith(qLower) ? 2 : 1) : 0;
+      return { item, score };
+    })
+    .filter((row) => row.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12)
+    .map((row) => row.item);
+  list.innerHTML = items
+    .map(
+      (item, idx) => `
+      <li>
+        <button type="button" data-cmd-idx="${idx}" class="${idx === 0 ? "focused" : ""}">
+          <span>${escapeHtml(item.label)}</span>
+          <small class="muted">${escapeHtml(item.hint || item.type)}</small>
+        </button>
+      </li>`,
+    )
+    .join("");
+  list.querySelectorAll("button").forEach((btn) => {
+    const idx = Number(btn.dataset.cmdIdx);
+    btn.addEventListener("mouseenter", () => setCommandFocus(idx));
+    btn.addEventListener("click", () => runCommandItem(items[idx]));
+  });
+  list._commandItems = items;
+  commandFocusIdx = 0;
+  setCommandFocus(0);
+}
+
+function runCommandItem(item) {
+  if (!item) return;
+  closeCommandPalette();
+  if (item.type === "page") {
+    navigate(item.page);
+    return;
+  }
+  if (item.type === "contract" && item.contractId) {
+    state.selectedContractId = item.contractId;
+    localStorage.setItem("installment_contract_id", item.contractId);
+    navigate("contracts");
+    return;
+  }
+  if (item.type === "client" && item.clientId) {
+    navigate("clients");
+    openClientCard(item.clientId);
+  }
+}
+
+function openCommandPalette() {
+  const root = $("commandPalette");
+  const input = $("commandPaletteInput");
+  if (!root || !input) return;
+  root.classList.remove("hidden");
+  input.value = "";
+  renderCommandResults("");
+  requestAnimationFrame(() => input.focus());
+}
+
+function closeCommandPalette() {
+  $("commandPalette")?.classList.add("hidden");
+  commandFocusIdx = 0;
+}
+
+function commandPaletteOpen() {
+  return !$("commandPalette")?.classList.contains("hidden");
+}
+
+function bindCommandPalette() {
+  if (bindCommandPalette.bound) return;
+  bindCommandPalette.bound = true;
+  document.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      if ($("commandPalette")?.classList.contains("hidden")) openCommandPalette();
+      else closeCommandPalette();
+      return;
+    }
+    if (event.key === "Escape" && commandPaletteOpen()) {
+      event.preventDefault();
+      closeCommandPalette();
+    }
+  });
+  $("commandPaletteInput")?.addEventListener("keydown", (event) => {
+    if (!commandPaletteOpen()) return;
+    const list = $("commandPaletteResults");
+    const items = list?._commandItems || [];
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setCommandFocus(commandFocusIdx + 1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setCommandFocus(commandFocusIdx - 1);
+      return;
+    }
+    if (event.key === "Enter" && items.length) {
+      event.preventDefault();
+      runCommandItem(items[commandFocusIdx] || items[0]);
+    }
+  });
+  $("commandPaletteInput")?.addEventListener("input", (event) => {
+    const value = event.target.value;
+    clearTimeout(commandSearchTimer);
+    commandSearchTimer = setTimeout(() => {
+      renderCommandResults(value);
+    }, 180);
+  });
+  document.querySelectorAll("[data-command-close]").forEach((el) => {
+    el.addEventListener("click", closeCommandPalette);
+  });
+}
+
+initTheme();
+bindThemeToggle();
 bindNavigation();
+bindCommandPalette();
 bindAuthTabs();
 bindPasswordToggles();
 bindFilePickers();
 bindForms();
+setDefaultCreditLimitInputs();
 bindCreateAccountForm();
 bindTrialNotifications();
+$("dismissOnboardingBtn")?.addEventListener("click", () => {
+  localStorage.setItem(ONBOARDING_DISMISS_KEY, "1");
+  $("onboardingPanel")?.classList.add("hidden");
+  updateNavMode();
+});
+$("mfaEnableForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const code = event.target.code?.value?.trim();
+  if (!code) return;
+  try {
+    beginLoading("Включение 2FA…");
+    await api("/api/auth/mfa/enable", { method: "POST", body: JSON.stringify({ code }) });
+    await refreshSession({ clearOnFailure: false });
+    showToast("2FA включена", "success");
+    renderMfaSettings();
+  } catch (e) {
+    showToast(translateApiError(e.message), "danger");
+  } finally {
+    endLoading();
+  }
+});
 mountGlobalOverlays();
+["click", "keydown", "scroll", "touchstart"].forEach((ev) => {
+  document.addEventListener(ev, touchActivity, { passive: true });
+});
 applyPageToDOM(state.page);
 checkApi();
 loadAuthProviders();
-renderShell();
-handleOAuthReturn()
-  .then(() => handlePaymentReturn())
-  .then(() => refreshSession())
-  .then(() => refreshAll())
-  .catch((error) => {
-    if (state.token) showToast(`Не удалось загрузить данные: ${error.message}`, "danger");
+const bootPublicToken = publicTokenFromLocation();
+if (bootPublicToken) {
+  renderPublicInstallmentView(bootPublicToken);
+} else {
+  sanitizeURLCredentials();
+  localStorage.removeItem("installment_token");
+  state.token = "";
+  state.user = null;
+  localStorage.removeItem("installment_user");
+  ensureCSRF().then(() => {
+    renderShell();
+    return handleOAuthReturn()
+      .then(() => handlePaymentReturn())
+      .then(() => refreshSession())
+      .then((session) => {
+        if (session?.user) {
+          return refreshAll({ silent: true });
+        }
+        return null;
+      })
+      .catch((error) => {
+        if (state.user) {
+          showToast(`Не удалось загрузить данные: ${error.message}`, "danger");
+        }
+      });
   });
+}

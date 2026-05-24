@@ -9,16 +9,20 @@ import (
 )
 
 type ContractInvestorAllocation struct {
-	InvestorID     string  `json:"investor_id"`
-	Amount         Money   `json:"amount"`
-	IncomePercent  float64 `json:"income_percent"`
+	InvestorID        string  `json:"investor_id"`
+	Amount            Money   `json:"amount"`
+	IncomeMode        string  `json:"income_mode,omitempty"`
+	IncomePercent     float64 `json:"income_percent"`
+	FixedIncomeAmount Money   `json:"fixed_income_amount,omitempty"`
 }
 
 type contractInvestorAmountInput struct {
-	InvestorID    string  `json:"investor_id"`
-	Amount        Money   `json:"amount"`
-	Share         float64 `json:"share,omitempty"`
-	IncomePercent float64 `json:"income_percent,omitempty"`
+	InvestorID        string  `json:"investor_id"`
+	Amount            Money   `json:"amount"`
+	Share             float64 `json:"share,omitempty"`
+	IncomeMode        string  `json:"income_mode,omitempty"`
+	IncomePercent     float64 `json:"income_percent,omitempty"`
+	FixedIncomeAmount Money   `json:"fixed_income_amount,omitempty"`
 }
 
 func normalizedIncomePercent(percent float64) float64 {
@@ -43,7 +47,7 @@ func contractInvestorTotalFunded(contract *Contract, allocs []ContractInvestorAl
 }
 
 func allocationIncomeWeight(alloc ContractInvestorAllocation, totalFunded Money) float64 {
-	if totalFunded <= 0 {
+	if totalFunded <= 0 || allocationIncomeMode(alloc) == InvestorIncomeFixedAmount {
 		return 0
 	}
 	return float64(alloc.Amount) / float64(totalFunded) * normalizedIncomePercent(alloc.IncomePercent) / 100
@@ -102,7 +106,11 @@ func migrateContractInvestorAllocations(contract *Contract) {
 		}}
 	}
 	for i := range contract.InvestorAllocations {
-		contract.InvestorAllocations[i].IncomePercent = normalizedIncomePercent(contract.InvestorAllocations[i].IncomePercent)
+		alloc := &contract.InvestorAllocations[i]
+		if allocationIncomeMode(*alloc) == InvestorIncomeFixedAmount {
+			continue
+		}
+		alloc.IncomePercent = normalizedIncomePercent(alloc.IncomePercent)
 	}
 	syncContractInvestorSummary(contract)
 }
@@ -205,11 +213,15 @@ func (s *Store) resolveContractInvestorAllocations(
 			if investor.Balance < amount {
 				return nil, fmt.Errorf("investor %s balance is not enough", investor.Name)
 			}
-			out = append(out, ContractInvestorAllocation{
-				InvestorID:    investorID,
-				Amount:        amount,
-				IncomePercent: normalizedIncomePercent(input.IncomePercent),
-			})
+			alloc := ContractInvestorAllocation{
+				InvestorID: investorID,
+				Amount:     amount,
+			}
+			applyInvestorIncomeDefaults(s, &alloc, input)
+			if allocationIncomeMode(alloc) == InvestorIncomeFixedAmount && alloc.FixedIncomeAmount <= 0 {
+				return nil, fmt.Errorf("у инвестора %s не задана фиксированная сумма дохода", investor.Name)
+			}
+			out = append(out, alloc)
 			total += amount
 		}
 		if total > principal {
@@ -242,11 +254,16 @@ func (s *Store) resolveContractInvestorAllocations(
 	if investor.Balance < amount {
 		return nil, errors.New("investor balance is not enough")
 	}
-	return []ContractInvestorAllocation{{
+	legacy := ContractInvestorAllocation{
+		InvestorID: legacyInvestorID,
+		Amount:     amount,
+	}
+	applyInvestorIncomeDefaults(s, &legacy, contractInvestorAmountInput{
 		InvestorID:    legacyInvestorID,
 		Amount:        amount,
-		IncomePercent: normalizedIncomePercent(legacyIncomePercent),
-	}}, nil
+		IncomePercent: legacyIncomePercent,
+	})
+	return []ContractInvestorAllocation{legacy}, nil
 }
 
 func (s *Store) fundContractInvestorsLocked(allocations []ContractInvestorAllocation, now time.Time) error {
@@ -264,7 +281,7 @@ func (s *Store) fundContractInvestorsLocked(allocations []ContractInvestorAlloca
 	return nil
 }
 
-func (s *Store) creditContractInvestorsLocked(contract *Contract, summary paymentSummary, paidAt time.Time) {
+func (s *Store) adjustContractInvestorsLocked(contract *Contract, summary paymentSummary, paidAt time.Time, credit bool) {
 	allocs := normalizedContractInvestorAllocations(contract)
 	if len(allocs) == 0 {
 		return
@@ -273,10 +290,16 @@ func (s *Store) creditContractInvestorsLocked(contract *Contract, summary paymen
 	if totalFunded <= 0 {
 		return
 	}
-	var incomeWeightSum float64
-	for _, alloc := range allocs {
-		incomeWeightSum += allocationIncomeWeight(alloc, totalFunded)
+	interestBase := summary.InterestPaid
+	if interestBase <= 0 {
+		interestBase = summary.InvestorIncome + summary.InstallmentIncome
 	}
+	sign := 1.0
+	if !credit {
+		sign = -1.0
+	}
+	earned := s.investorInterestEarnedOnContractLocked(contract.ID)
+	split := splitContractInterestIncome(contract, interestBase, earned)
 	for _, alloc := range allocs {
 		investor := s.Investors[alloc.InvestorID]
 		if investor == nil {
@@ -284,16 +307,67 @@ func (s *Store) creditContractInvestorsLocked(contract *Contract, summary paymen
 		}
 		fundingWeight := allocationFundingWeight(alloc, totalFunded)
 		principalReturn := Money(math.Round(float64(summary.PrincipalPaid) * fundingWeight))
-		incomeShare := 0.0
-		if incomeWeightSum > 0 {
-			incomeShare = allocationIncomeWeight(alloc, totalFunded) / incomeWeightSum
-		}
-		income := Money(math.Round(float64(summary.InvestorIncome) * incomeShare))
-		investor.Balance += principalReturn + income
+		income := split[alloc.InvestorID]
+		delta := Money(math.Round(float64(principalReturn+income) * sign))
+		investor.Balance += delta
 		if income > 0 {
-			investor.EarnedBalance += income
+			earnedDelta := Money(math.Round(float64(income) * sign))
+			investor.EarnedBalance += earnedDelta
+			if investor.EarnedBalance < 0 {
+				investor.EarnedBalance = 0
+			}
 		}
 		investor.UpdatedAt = paidAt
+	}
+}
+
+func (s *Store) creditContractInvestorsLocked(contract *Contract, summary paymentSummary, paidAt time.Time) {
+	s.adjustContractInvestorsLocked(contract, summary, paidAt, true)
+}
+
+func (s *Store) debitContractInvestorsLocked(contract *Contract, summary paymentSummary, paidAt time.Time) {
+	s.adjustContractInvestorsLocked(contract, summary, paidAt, false)
+}
+
+func paymentSummaryFromPayment(payment *Payment) paymentSummary {
+	if payment == nil {
+		return paymentSummary{}
+	}
+	return paymentSummary{
+		PrincipalPaid:     payment.PrincipalPaid,
+		InterestPaid:      payment.InvestorIncome + payment.InstallmentIncome,
+		InvestorIncome:    payment.InvestorIncome,
+		InstallmentIncome: payment.InstallmentIncome,
+		PenaltyPaid:       payment.PenaltyPaid,
+	}
+}
+
+func (s *Store) clearContractPaymentsLocked(contract *Contract) {
+	s.clearContractPaymentsLockedOpts(contract, true)
+}
+
+// clearContractRasulImportLocked — сброс платежей при повторном импорте Excel «Расул».
+// Баланс инвесторов берётся с листа «И», откат начислений по платежам не нужен.
+func (s *Store) clearContractRasulImportLocked(contract *Contract) {
+	s.clearContractPaymentsLockedOpts(contract, false)
+}
+
+func (s *Store) clearContractPaymentsLockedOpts(contract *Contract, adjustInvestors bool) {
+	if contract == nil || s.Payments == nil {
+		return
+	}
+	for id, payment := range s.Payments {
+		if payment == nil || payment.ContractID != contract.ID {
+			continue
+		}
+		if adjustInvestors {
+			paidAt := payment.CreatedAt
+			if payment.PaidDate != nil {
+				paidAt = *payment.PaidDate
+			}
+			s.debitContractInvestorsLocked(contract, paymentSummaryFromPayment(payment), paidAt)
+		}
+		delete(s.Payments, id)
 	}
 }
 
@@ -302,9 +376,12 @@ func contractInvestorDetails(store *Store, contract *Contract) []map[string]any 
 	out := make([]map[string]any, 0, len(allocs))
 	for _, alloc := range allocs {
 		item := map[string]any{
-			"investor_id":    alloc.InvestorID,
-			"amount":         alloc.Amount,
-			"income_percent": alloc.IncomePercent,
+			"investor_id":          alloc.InvestorID,
+			"amount":               alloc.Amount,
+			"income_mode":          allocationIncomeMode(alloc),
+			"income_percent":       alloc.IncomePercent,
+			"fixed_income_amount":  alloc.FixedIncomeAmount,
+			"income_label":         allocationIncomeLabel(alloc),
 		}
 		if investor := store.Investors[alloc.InvestorID]; investor != nil {
 			item["name"] = investor.Name

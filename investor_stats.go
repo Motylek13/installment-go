@@ -77,36 +77,8 @@ func scheduleRemainingPrincipalInterest(item *ScheduleItem) (Money, Money) {
 	return principalRem, interestRem
 }
 
-func investorIncomeFromInterest(contract *Contract, interest Money, investorID string) Money {
-	if contract == nil || interest <= 0 || investorID == "" {
-		return 0
-	}
-	allocs := normalizedContractInvestorAllocations(contract)
-	totalFunded := contractInvestorTotalFunded(contract, allocs)
-	if totalFunded <= 0 {
-		return 0
-	}
-	var incomeWeightSum float64
-	participates := false
-	for _, alloc := range allocs {
-		incomeWeightSum += allocationIncomeWeight(alloc, totalFunded)
-		if alloc.InvestorID == investorID {
-			participates = true
-		}
-	}
-	if !participates || incomeWeightSum <= 0 {
-		return 0
-	}
-	totalInvestorIncome := Money(math.Round(float64(interest) * contractInvestorIncomePercent(contract) / 100))
-	var income Money
-	for _, alloc := range allocs {
-		if alloc.InvestorID != investorID {
-			continue
-		}
-		share := allocationIncomeWeight(alloc, totalFunded) / incomeWeightSum
-		income += Money(math.Round(float64(totalInvestorIncome) * share))
-	}
-	return income
+func investorIncomeFromInterest(contract *Contract, interest Money, investorID string, earned map[string]Money) Money {
+	return investorIncomeShareFromInterest(contract, interest, investorID, earned)
 }
 
 func investorPrincipalFromPayment(contract *Contract, principal Money, investorID string) Money {
@@ -158,7 +130,10 @@ type investorContractRow struct {
 	ContractNumber    string  `json:"contract_number"`
 	Status            string  `json:"status"`
 	FundedAmount      Money   `json:"funded_amount"`
+	IncomeMode        string  `json:"income_mode"`
 	IncomePercent     float64 `json:"income_percent"`
+	FixedIncomeAmount Money   `json:"fixed_income_amount"`
+	IncomeLabel       string  `json:"income_label"`
 	EarnedLifetime    Money   `json:"earned_lifetime"`
 	ForecastIncome    Money   `json:"forecast_income"`
 	ForecastPrincipal Money   `json:"forecast_principal_return"`
@@ -194,6 +169,7 @@ func (s *Store) computeInvestorStatsLocked(investor *Investor, user *User, forec
 
 	payoutsTotal, payoutsCount := s.investorPayoutTotalsLocked(investor.ID)
 	earnedLifetime := s.investorEarnedLifetimeLocked(investor)
+	earningsAccrued := s.aggregateInvestorEarningsLocked(user, investor.ID)
 
 	contractRows := make([]investorContractRow, 0)
 	seenContracts := map[string]struct{}{}
@@ -229,23 +205,24 @@ func (s *Store) computeInvestorStatsLocked(investor *Investor, user *User, forec
 		}
 
 		totalFunded += investorAlloc.Amount
-		var earnedOnContract Money
-		for _, payment := range s.Payments {
-			if payment.ContractID != contract.ID || payment.Status != "completed" {
-				continue
-			}
-			earnedOnContract += investorIncomeShareFromPayment(contract, payment, investor.ID)
-		}
+		earnedTrack := s.investorInterestEarnedOnContractLocked(contract.ID)
+		earnedOnContract := earnedTrack[investor.ID]
 
 		var contractForecastIncome Money
 		var contractForecastPrincipal Money
+		if allocationIncomeMode(*investorAlloc) == InvestorIncomeFixedAmount {
+			contractForecastIncome = investorFixedIncomeRemaining(contract, investor.ID, earnedOnContract)
+		}
+		forecastEarned := cloneInvestorEarnedMap(earnedTrack)
 		for _, item := range s.scheduleByContractLocked(contract.ID) {
 			if !dueDateInPeriod(item.DueDate, start, end) {
 				continue
 			}
 			p, i := scheduleRemainingPrincipalInterest(item)
-			contractForecastIncome += investorIncomeFromInterest(contract, i, investor.ID)
 			contractForecastPrincipal += investorPrincipalFromPayment(contract, p, investor.ID)
+			if allocationIncomeMode(*investorAlloc) != InvestorIncomeFixedAmount {
+				contractForecastIncome += investorIncomeFromInterest(contract, i, investor.ID, forecastEarned)
+			}
 		}
 		forecastIncome += contractForecastIncome
 		forecastPrincipal += contractForecastPrincipal
@@ -255,7 +232,10 @@ func (s *Store) computeInvestorStatsLocked(investor *Investor, user *User, forec
 			ContractNumber:    contract.Number,
 			Status:            contract.Status,
 			FundedAmount:      investorAlloc.Amount,
+			IncomeMode:        allocationIncomeMode(*investorAlloc),
 			IncomePercent:     investorAlloc.IncomePercent,
+			FixedIncomeAmount: investorAlloc.FixedIncomeAmount,
+			IncomeLabel:       allocationIncomeLabel(*investorAlloc),
 			EarnedLifetime:    earnedOnContract,
 			ForecastIncome:    contractForecastIncome,
 			ForecastPrincipal: contractForecastPrincipal,
@@ -274,6 +254,8 @@ func (s *Store) computeInvestorStatsLocked(investor *Investor, user *User, forec
 		"contracts_overdue":         contractsOverdue,
 		"total_funded_lifetime":     totalFunded,
 		"earned_lifetime":           earnedLifetime,
+		"earnings_lifetime":         earningsAccrued.Lifetime,
+		"earnings_by_month":         earningsAccrued.ByMonth,
 		"payouts_total":             payoutsTotal,
 		"payouts_count":             payoutsCount,
 		"forecast_months":           forecastMonths,
@@ -290,8 +272,9 @@ func (s *Store) computeInvestorsOverviewLocked(user *User, forecastMonths int) m
 	start, end := forecastPeriodBounds(forecastMonths)
 	byStatus := map[string]int{}
 	var contractsTotal, contractsWithInvestors, contractsActive, contractsCompleted, contractsCancelled, contractsOverdue int
-	var investedActive, earnedLifetime, payoutsTotal, forecastIncome, forecastPrincipal Money
+	var investedActive, earnedLifetime, earningsAccruedTotal, payoutsTotal, forecastIncome, forecastPrincipal Money
 	var investorsCount int
+	investorsEarningsByMonth := map[string]Money{}
 
 	for _, contract := range s.Contracts {
 		if !s.userOwnsMerchantLocked(user, contract.MerchantID) {
@@ -323,6 +306,11 @@ func (s *Store) computeInvestorsOverviewLocked(user *User, forecastMonths int) m
 		investorsCount++
 		investedActive += s.investorActiveExposureLocked(investor.ID)
 		earnedLifetime += s.investorEarnedLifetimeLocked(investor)
+		accrued := s.aggregateInvestorEarningsLocked(user, investor.ID)
+		earningsAccruedTotal += accrued.Lifetime
+		for _, row := range accrued.ByMonth {
+			investorsEarningsByMonth[row.Month] += row.Amount
+		}
 		pTotal, _ := s.investorPayoutTotalsLocked(investor.ID)
 		payoutsTotal += pTotal
 		st := s.computeInvestorStatsLocked(investor, user, forecastMonths)
@@ -343,6 +331,8 @@ func (s *Store) computeInvestorsOverviewLocked(user *User, forecastMonths int) m
 		"contracts_overdue":          contractsOverdue,
 		"invested_active_total":      investedActive,
 		"earned_lifetime_total":      earnedLifetime,
+		"earnings_accrued_total":     earningsAccruedTotal,
+		"earnings_by_month_total":    monthRowsFromMap(investorsEarningsByMonth),
 		"payouts_total":              payoutsTotal,
 		"forecast_income_total":      forecastIncome,
 		"forecast_principal_total":   forecastPrincipal,

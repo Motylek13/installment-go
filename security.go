@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
 )
 
 const sessionCookieName = "installment_session"
@@ -69,8 +68,17 @@ func passportDocumentPublic(doc *PassportDocument) *PassportDocument {
 	return &copy
 }
 
-func (a *App) writeAuthJSON(w http.ResponseWriter, status int, user *User, merchant *Merchant, extras map[string]any) {
-	payload := a.authPayload(user, merchant)
+func (a *App) writeAuthJSON(w http.ResponseWriter, r *http.Request, status int, user *User, merchant *Merchant, extras map[string]any) {
+	access := ""
+	_, access, refresh, err := a.createSessionLocked(user.ID, r)
+	if err == nil {
+		a.setRefreshCookie(w, refresh)
+		a.persistStoreAsync()
+	}
+	if access == "" {
+		access = a.issueToken(user.ID, legacyTokenTTL)
+	}
+	payload := a.authPayload(user, merchant, access)
 	for key, value := range extras {
 		payload[key] = value
 	}
@@ -83,18 +91,43 @@ func (a *App) writeAuthJSON(w http.ResponseWriter, status int, user *User, merch
 	writeJSON(w, status, payload)
 }
 
-func (a *App) securityMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
-		if isProduction() {
-			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+var sensitiveQueryKeys = []string{
+	"password", "pass", "pwd", "token", "secret", "code",
+	"new_password", "current_password", "secret_key",
+}
+
+func redirectWithoutSensitiveQuery(w http.ResponseWriter, r *http.Request) bool {
+	q := r.URL.Query()
+	changed := false
+	hadPassword := false
+	for _, key := range sensitiveQueryKeys {
+		if q.Get(key) != "" {
+			q.Del(key)
+			changed = true
+			if key == "password" || key == "pass" || key == "pwd" {
+				hadPassword = true
+			}
 		}
-		next.ServeHTTP(w, r)
-	})
+	}
+	if hadPassword && q.Get("email") != "" {
+		q.Del("email")
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	clean := *r.URL
+	clean.RawQuery = q.Encode()
+	if clean.RawQuery == "" {
+		http.Redirect(w, r, clean.Path, http.StatusSeeOther)
+		return true
+	}
+	http.Redirect(w, r, clean.RequestURI(), http.StatusSeeOther)
+	return true
+}
+
+func (a *App) securityMiddleware(next http.Handler) http.Handler {
+	return a.wrapSecurity(next)
 }
 
 type rateLimiter struct {
@@ -128,10 +161,6 @@ func (rl *rateLimiter) allow(key string, limit int, window time.Duration) bool {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -139,17 +168,7 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-func (a *App) rateLimitAuth(w http.ResponseWriter, r *http.Request) bool {
-	if a.authLimiter == nil {
-		return true
-	}
-	key := clientIP(r) + ":" + r.URL.Path
-	if a.authLimiter.allow(key, 20, time.Minute) {
-		return true
-	}
-	writeError(w, http.StatusTooManyRequests, "слишком много попыток, подождите минуту")
-	return false
-}
+// rateLimitAuth — security_api.go
 
 func (a *App) setSessionCookie(w http.ResponseWriter, token string) {
 	if token == "" {
@@ -202,34 +221,7 @@ func (a *App) verifyAuthCodeHash(stored, code string) bool {
 	return subtle.ConstantTimeCompare([]byte(stored), []byte(code)) == 1
 }
 
-func hashPassword(password string) string {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		panic(err)
-	}
-	return "bcrypt:" + string(hash)
-}
-
-func checkPassword(encoded, password string) bool {
-	if strings.HasPrefix(encoded, "bcrypt:") {
-		return bcrypt.CompareHashAndPassword([]byte(strings.TrimPrefix(encoded, "bcrypt:")), []byte(password)) == nil
-	}
-	parts := strings.Split(encoded, ":")
-	if len(parts) != 2 {
-		return false
-	}
-	sum := sha256.Sum256([]byte(parts[0] + ":" + password))
-	expected := []byte(parts[1])
-	actual := []byte(hex.EncodeToString(sum[:]))
-	return subtle.ConstantTimeCompare(expected, actual) == 1
-}
-
-func upgradePasswordHashIfLegacy(encoded, password string) string {
-	if strings.HasPrefix(encoded, "bcrypt:") || !checkPassword(encoded, password) {
-		return encoded
-	}
-	return hashPassword(password)
-}
+// hashPassword, checkPassword, upgradePasswordHashIfLegacy — security_password.go
 
 func validateRussianDocsOCRURL(raw string) error {
 	raw = strings.TrimSpace(raw)

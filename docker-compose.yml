@@ -16,6 +16,19 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    container_name: installment-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   passport-ocr-russian:
     build: ./services/russian-docs-ocr
     container_name: installment-passport-ocr-russian
@@ -36,8 +49,17 @@ services:
     build: .
     container_name: installment-go
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       passport-ocr-russian:
         condition: service_started
@@ -50,8 +72,20 @@ services:
       INSTALLMENT_SECRET: ${INSTALLMENT_SECRET:-dev-secret-change-me}
       APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: postgres://installment:${POSTGRES_PASSWORD:-installment}@postgres:5432/installment?sslmode=disable
+      ENTITY_INDEX_TABLES: ${ENTITY_INDEX_TABLES:-1}
+      ENTITY_ROW_TABLES: ${ENTITY_ROW_TABLES:-1}
+      ENTITY_ROW_PRIMARY: ${ENTITY_ROW_PRIMARY:-1}
+      POSTGRES_RLS: ${POSTGRES_RLS:-0}
+      APP_STATE_SNAPSHOTS: ${APP_STATE_SNAPSHOTS:-1}
+      APP_STATE_SNAPSHOT_HOURS: ${APP_STATE_SNAPSHOT_HOURS:-24}
+      APP_STATE_SNAPSHOT_RETENTION: ${APP_STATE_SNAPSHOT_RETENTION:-14}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      RECONCILE_INTERVAL_MIN: ${RECONCILE_INTERVAL_MIN:-15}
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
       AUTH_DEV_MODE: ${AUTH_DEV_MODE:-true}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
+      YOOKASSA_WEBHOOK_SECRET: ${YOOKASSA_WEBHOOK_SECRET:-}
+      YOOKASSA_WEBHOOK_IP_ALLOWLIST: ${YOOKASSA_WEBHOOK_IP_ALLOWLIST:-}
       # dev_code в API только при AUTH_DEV_MODE=true и APP_ENV≠production
       # GOOGLE_CLIENT_SECRET: ""
       # VK_CLIENT_ID: ""

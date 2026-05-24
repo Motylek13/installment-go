@@ -4,3 +4,7 @@ backups/
 *.tmp
 bin/
 .DS_Store
+node_modules/
+.idea/
+package-lock.json
+contracts-mobile-check.png
