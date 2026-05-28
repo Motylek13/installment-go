@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -185,6 +186,9 @@ func (a *App) handleContractGuarantor(w http.ResponseWriter, r *http.Request, pa
 		if !a.requirePaidSubscription(w, user, "Редактирование поручителя доступно по тарифу 500 ₽/мес") {
 			return
 		}
+		if !a.store.requireMerchantPermLocked(w, user, contract.MerchantID, PermContractWrite) {
+			return
+		}
 		var req GuarantorInput
 		if !decode(w, r, &req) {
 			return
@@ -198,6 +202,8 @@ func (a *App) handleContractGuarantor(w http.ResponseWriter, r *http.Request, pa
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.store.recordEntityAuditLocked(r, user, contract.MerchantID, "contract", contract.ID, "updated",
+			fmt.Sprintf("Обновлён поручитель по договору %s", contract.Number), nil)
 		writeJSON(w, http.StatusOK, g)
 		return
 	}

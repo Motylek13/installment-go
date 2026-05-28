@@ -12,6 +12,19 @@ func registrationEnabled() bool {
 	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 }
 
+// oauthLoginEnabled: вход/привязка Google/VK/Telegram без открытой регистрации по email.
+// OAUTH_LOGIN_ENABLED=false явно отключает новых пользователей через OAuth.
+func oauthLoginEnabled() bool {
+	if registrationEnabled() {
+		return true
+	}
+	v := strings.TrimSpace(os.Getenv("OAUTH_LOGIN_ENABLED"))
+	if v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "no") {
+		return false
+	}
+	return true
+}
+
 func adminForceResetPassword() bool {
 	v := strings.TrimSpace(os.Getenv("ADMIN_FORCE_RESET_PASSWORD"))
 	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")

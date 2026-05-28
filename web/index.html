@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Installment Go</title>
-    <link rel="stylesheet" href="/styles.css?v=81" />
+    <link rel="stylesheet" href="/styles.css?v=87" />
     <script>
       (function () {
         try {
@@ -341,6 +341,27 @@
               </form>
               <div id="merchantList" class="list"></div>
             </div>
+            <div class="panel hidden" id="merchantTeamPanel">
+              <div class="panel-head">
+                <h2>Команда магазина</h2>
+                <span id="merchantTeamRoleBadge" class="pill neutral"></span>
+              </div>
+              <p class="muted">Роли: <strong>только просмотр</strong>, <strong>кассир</strong> (платежи и касса), <strong>полный доступ</strong> (без приглашений). Приглашение — по email зарегистрированного пользователя.</p>
+              <form id="merchantTeamInviteForm" class="form hidden">
+                <div class="grid two">
+                  <label>Email сотрудника<input name="email" type="email" required placeholder="seller@example.com" /></label>
+                  <label>Роль
+                    <select name="role" required>
+                      <option value="viewer">Только просмотр</option>
+                      <option value="cashier">Кассир</option>
+                      <option value="full" selected>Полный доступ</option>
+                    </select>
+                  </label>
+                </div>
+                <button type="submit">Пригласить</button>
+              </form>
+              <div id="merchantTeamList" class="list empty">Загрузка…</div>
+            </div>
           </section>
 
           <section id="page-investors" class="page">
@@ -666,7 +687,7 @@
                   <button id="loadNotificationsBtn" class="secondary">Обновить</button>
                 </div>
               </div>
-              <p class="muted">Структура как в Excel-файле учёта: отдельные списки на сегодня, ближайшие дни и просрочку.</p>
+              <p class="muted">Структура как в Excel-файле учёта: отдельные списки на сегодня, ближайшие дни и просрочку. Кнопки ниже — отправить клиенту SMS, Telegram или открыть WhatsApp с текстом и ссылкой на оплату.</p>
               <div class="ops-tabs notification-tabs" role="tablist">
                 <button type="button" class="ops-tab notification-tab active" data-notification-filter="all">Все</button>
                 <button type="button" class="ops-tab notification-tab" data-notification-filter="today">Сегодня</button>
@@ -784,6 +805,8 @@
 
           <section id="page-clientPortal" class="page">
             <div class="buyer-portal-wrap">
+              <div id="clientPortalSummary" class="buyer-portal-summary hidden"></div>
+              <div id="clientPortalAlerts" class="buyer-portal-alerts hidden"></div>
               <div id="clientPortalReviews" class="buyer-reviews-section hidden"></div>
               <div id="clientPortalPanel" class="buyer-contracts-list"></div>
             </div>
@@ -898,6 +921,11 @@
               </div>
               <div class="panel">
                 <h2>Пользователи платформы</h2>
+                <p class="muted">Продавцы, админы и покупатели (почта подтверждена или нет). Карточки клиентов продавца (<code>client-*@local</code>) не показываются.</p>
+                <label class="accounts-search-label">Поиск
+                  <input id="accountsSearch" type="search" placeholder="email, имя, роль, id…" autocomplete="off" />
+                </label>
+                <p id="accountsListHint" class="muted"></p>
                 <div id="accountsTable" class="list empty">Загрузка…</div>
               </div>
             </div>
@@ -909,11 +937,23 @@
                 <h2>Отчёты о проблемах</h2>
                 <button type="button" id="loadSupportReportsBtn" class="secondary">Обновить</button>
               </div>
-              <p class="muted">Сообщения от пользователей с HAR-файлом сетевых запросов и скриншотом или видео ошибки.</p>
+              <p class="muted">Сообщения от пользователей с HAR и вложением. По умолчанию — активные; решённые и закрытые в архиве. SLA: первый ответ за 24 ч (обычная) или 4 ч (срочная).</p>
             </div>
             <div class="support-reports-workspace">
               <div class="panel support-reports-list-panel">
                 <h3>Список</h3>
+                <label class="support-reports-filter-label">Показать
+                  <select id="supportReportsStatusFilter">
+                    <option value="active">Активные</option>
+                    <option value="open">Новые</option>
+                    <option value="in_progress">В работе</option>
+                    <option value="waiting_user">Ждём ответа</option>
+                    <option value="resolved">Решённые</option>
+                    <option value="closed">Закрытые</option>
+                    <option value="archive">Архив (решённые и закрытые)</option>
+                    <option value="all">Все</option>
+                  </select>
+                </label>
                 <div id="supportReportsList" class="list empty">Загрузка…</div>
               </div>
               <div class="panel support-report-detail-panel">
@@ -974,6 +1014,67 @@
                   </label>
                   <p id="yookassaSettingsHint" class="muted"></p>
                   <button type="submit">Сохранить настройки ЮKassa</button>
+                </form>
+              </div>
+              <div class="panel" id="telegramSettingsPanel">
+                <h2>Telegram-бот</h2>
+                <p class="muted">Создайте бота через <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>, вставьте токен и укажите Telegram ID сотрудников, которым разрешён доступ.</p>
+                <form id="telegramSettingsForm" class="form">
+                  <label>
+                    <span class="label-with-help">
+                      <span>Токен бота</span>
+                      <details class="field-help">
+                        <summary class="help-trigger" aria-label="Справка по токену бота">?</summary>
+                        <div class="help-popover">
+                          <p><strong>Зачем нужен токен</strong></p>
+                          <p>Токен связывает вашего Telegram-бота с магазином на платформе. После сохранения сотрудники из списка ID смогут в боте искать клиентов, смотреть остаток по рассрочке и получать ссылку в личный кабинет клиента.</p>
+                          <p><strong>Где взять токен</strong></p>
+                          <ol>
+                            <li>Откройте <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> в Telegram.</li>
+                            <li>Отправьте команду <code>/newbot</code> (или <code>/mybots</code> → выберите бота → API Token).</li>
+                            <li>Скопируйте выданный токен вида <code>123456789:AAH…</code> и вставьте в поле ниже.</li>
+                          </ol>
+                          <p class="muted">Токен хранится только на сервере магазина. Не публикуйте его в чатах и не передавайте посторонним.</p>
+                        </div>
+                      </details>
+                    </span>
+                    <span class="password-field">
+                      <input name="bot_token" type="password" autocomplete="new-password" placeholder="123456:ABC-DEF…" />
+                      <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                    </span>
+                  </label>
+                  <label>Разрешённые Telegram ID
+                    <input name="allowed_user_ids" autocomplete="off" placeholder="123456789, 987654321" />
+                  </label>
+                  <label class="checkbox-row">
+                    <input type="checkbox" name="register_webhook" checked />
+                    Зарегистрировать webhook при сохранении
+                  </label>
+                  <p id="telegramSettingsHint" class="muted"></p>
+                  <button type="submit">Сохранить настройки бота</button>
+                </form>
+              </div>
+              <div class="panel" id="clientReminderSettingsPanel">
+                <h2>Напоминания клиентам</h2>
+                <p class="muted">Автоматически за N дней до взноса (и при просрочке). Текст — как в шаблонах «Финансы», плюс ссылка на оплату ЮKassa.</p>
+                <form id="clientReminderSettingsForm" class="form">
+                  <label class="checkbox-row">
+                    <input type="checkbox" name="enabled" />
+                    Включить авто-напоминания
+                  </label>
+                  <label>За сколько дней до платежа<input name="days_before" type="number" min="0" max="30" value="3" /></label>
+                  <fieldset class="reminder-channels">
+                    <legend>Каналы</legend>
+                    <label class="checkbox-row"><input type="checkbox" name="channel_sms" checked /> SMS</label>
+                    <label class="checkbox-row"><input type="checkbox" name="channel_telegram" checked /> Telegram клиенту</label>
+                    <label class="checkbox-row"><input type="checkbox" name="channel_whatsapp" /> WhatsApp (ссылка wa.me)</label>
+                  </fieldset>
+                  <label class="checkbox-row">
+                    <input type="checkbox" name="send_overdue" />
+                    Напоминать при просрочке (раз в день на платёж)
+                  </label>
+                  <p id="clientReminderSettingsHint" class="muted"></p>
+                  <button type="submit">Сохранить напоминания</button>
                 </form>
               </div>
               <div class="panel">
@@ -1209,6 +1310,6 @@
       })();
     </script>
     <script src="/support_report.js?v=2"></script>
-    <script src="/app.js?v=92"></script>
+    <script src="/app.js?v=105"></script>
   </body>
 </html>

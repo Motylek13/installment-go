@@ -273,7 +273,7 @@ func (s *Store) findSimilarClientsLocked(client *User, excludeID string) []Simil
 		if score == 0 {
 			continue
 		}
-		hits = append(hits, SimilarClientHit{Client: other, Reasons: reasons, Score: score})
+		hits = append(hits, SimilarClientHit{Client: publicUser(other), Reasons: reasons, Score: score})
 	}
 	sort.Slice(hits, func(i, j int) bool {
 		if hits[i].Score == hits[j].Score {

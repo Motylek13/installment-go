@@ -97,6 +97,14 @@ func formatIntGroupedSign(whole, frac int64, negative bool) string {
 	return body
 }
 
+// User is the internal account record persisted to the JSON store.
+//
+// SECURITY: PasswordHash, MFASecret and SessionVersion intentionally use
+// json:"…,omitempty" rather than json:"-" so the persistence layer can
+// round-trip them through json.Marshal / json.Unmarshal.  They must NEVER
+// appear in an HTTP response.  Always sanitize with publicUser() or
+// publicClient() before calling writeJSON.  A regression test in
+// security_query_test.go enforces this invariant.
 type User struct {
 	ID                  string    `json:"id"`
 	Email               string    `json:"email"`
@@ -120,6 +128,7 @@ type User struct {
 	EmailVerified       bool      `json:"email_verified,omitempty"`
 	PendingEmail        string    `json:"pending_email,omitempty"`
 	GoogleID            string    `json:"google_id,omitempty"`
+	GoogleEmailLinked   bool      `json:"google_email_linked,omitempty"`
 	TelegramID          string    `json:"telegram_id,omitempty"`
 	VKID                  string     `json:"vk_id,omitempty"`
 	SubscriptionPaidUntil *time.Time `json:"subscription_paid_until,omitempty"`
@@ -151,6 +160,14 @@ type Merchant struct {
 	YooKassaShopID              string    `json:"yookassa_shop_id,omitempty"`
 	YooKassaSecretKey           string    `json:"-"`
 	YooKassaInstallmentsEnabled bool      `json:"yookassa_installments_enabled,omitempty"`
+	TelegramBotToken            string    `json:"-"`
+	TelegramBotUsername         string    `json:"telegram_bot_username,omitempty"`
+	TelegramBotWebhookSecret    string    `json:"-"`
+	TelegramAllowedUserIDs      []string  `json:"telegram_allowed_user_ids,omitempty"`
+	ClientRemindersEnabled      bool      `json:"client_reminders_enabled,omitempty"`
+	ClientReminderDaysBefore    int       `json:"client_reminder_days_before,omitempty"`
+	ClientReminderChannels      []string  `json:"client_reminder_channels,omitempty"`
+	ClientReminderSendOverdue   bool      `json:"client_reminder_send_overdue,omitempty"`
 	CreatedAt                   time.Time `json:"created_at"`
 	UpdatedAt                   time.Time `json:"updated_at"`
 }
@@ -339,8 +356,12 @@ type Store struct {
 	CashSettings      map[string]*CashSettings     `json:"cash_settings,omitempty"`
 	CardEntries       map[string]*CardEntry        `json:"card_entries,omitempty"`
 	MerchantMembers   map[string]*MerchantMember   `json:"merchant_members,omitempty"`
-	SupportReports    map[string]*SupportReport    `json:"support_reports,omitempty"`
-	indexStale        bool                         `json:"-"`
+	SupportReports      map[string]*SupportReport      `json:"support_reports,omitempty"`
+	IdempotencyRecords  map[string]*IdempotencyRecord  `json:"idempotency_records,omitempty"`
+	MobileDeviceTokens  map[string]*MobileDeviceToken  `json:"mobile_device_tokens,omitempty"`
+	ClientReminderLogs  map[string]*ClientReminderLog  `json:"client_reminder_logs,omitempty"`
+	EntityAuditLogs     map[string]*EntityAuditEntry   `json:"entity_audit_logs,omitempty"`
+	indexStale          bool                           `json:"-"`
 }
 
 type App struct {
@@ -354,6 +375,18 @@ type App struct {
 }
 
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "-smtp-test" {
+		to := strings.TrimSpace(os.Args[2])
+		if to == "" {
+			log.Fatal("usage: installment-go -smtp-test recipient@example.com")
+		}
+		if err := sendSMTPEmail(to, "Installment Go — тест SMTP", "Если вы видите это письмо, исходящая почта настроена."); err != nil {
+			log.Fatalf("smtp: %v", err)
+		}
+		log.Printf("smtp test sent to %s", to)
+		return
+	}
+
 	dataPath := getenv("INSTALLMENT_DATA", filepath.Join("data", "store.json"))
 	store, err := loadStore(dataPath)
 	if err != nil {
@@ -417,7 +450,7 @@ func main() {
 	} else {
 		log.Printf("data file: %s", dataPath)
 	}
-	handler := app.securityMiddleware(http.HandlerFunc(app.route))
+	handler := app.metricsMiddleware(app.securityMiddleware(http.HandlerFunc(app.route)))
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
@@ -462,6 +495,19 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.URL.Path == "/vk-oauth-callback" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		dest := "/api/auth/oauth/vk/callback"
+		if r.URL.RawQuery != "" {
+			dest += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, dest, http.StatusFound)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	if len(parts) < 2 || parts[0] != "api" {
 		writeError(w, http.StatusNotFound, "not found")
@@ -474,6 +520,10 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts[1] == "yookassa" {
 		a.handleYooKassaPublic(w, r, parts)
+		return
+	}
+	if parts[1] == "telegram" {
+		a.handleTelegramPublic(w, r, parts)
 		return
 	}
 	if parts[1] == "public" {
@@ -539,6 +589,8 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 		a.handleCheckout(w, r, parts, user)
 	case "settings":
 		a.handleSettings(w, r, parts, user)
+	case "mobile":
+		a.handleMobile(w, r, parts, user)
 	case "finance":
 		a.handleFinance(w, r, parts, user)
 	case "seller":
@@ -605,9 +657,14 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			if !a.store.visibleForViewerLocked(user, a.store.isTestUserLocked(u)) {
 				continue
 			}
+			if !adminPlatformUser(u) {
+				continue
+			}
 			list = append(list, u)
 		}
-		sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
+		sort.Slice(list, func(i, j int) bool {
+			return list[i].CreatedAt.After(list[j].CreatedAt)
+		})
 		summary := r.URL.Query().Get("summary") == "1"
 		if summary {
 			out := make([]*User, 0, len(list))
@@ -722,6 +779,7 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 	if len(parts) == 3 && r.Method == http.MethodPatch {
 		var req struct {
 			Role          string `json:"role"`
+			Email         string `json:"email"`
 			EmailVerified *bool  `json:"email_verified"`
 			Password      string `json:"password"`
 			FirstName     string `json:"first_name"`
@@ -752,6 +810,18 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			}
 			found.Role = role
 		}
+		if strings.TrimSpace(req.Email) != "" {
+			oldEmail := found.Email
+			if err := a.store.adminSetUserEmailLocked(found, req.Email); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			auditLog("admin_user_email", "info", "admin changed user email", r, user.ID, map[string]any{
+				"target_user_id": found.ID,
+				"old_email":      oldEmail,
+				"new_email":      found.Email,
+			})
+		}
 		if req.EmailVerified != nil {
 			found.EmailVerified = *req.EmailVerified
 		}
@@ -781,6 +851,7 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 
 func (a *App) handleClients(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
 	if len(parts) == 2 && r.Method == http.MethodPost {
+		a.withIdempotency(w, r, user, func(w http.ResponseWriter) {
 		if !a.requirePaidSubscription(w, user, "Добавление клиентов доступно по тарифу 500 ₽/мес") {
 			return
 		}
@@ -805,7 +876,8 @@ func (a *App) handleClients(w http.ResponseWriter, r *http.Request, parts []stri
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"client": publicUser(client), "link": link})
+		writeJSON(w, http.StatusCreated, map[string]any{"client": publicClient(client), "link": link})
+		})
 		return
 	}
 
@@ -895,7 +967,7 @@ func (a *App) handleClients(w http.ResponseWriter, r *http.Request, parts []stri
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		resp := map[string]any{"client": publicUser(client), "phones": a.store.clientPhonesLocked(client)}
+		resp := map[string]any{"client": publicClient(client), "phones": a.store.clientPhonesLocked(client)}
 		if change != nil {
 			resp["pending_change"] = change
 			resp["message"] = "Паспорт, прописка и телефоны отправлены на проверку командой (обычно до " + strconv.Itoa(int(clientDataReviewHours()/time.Hour)) + " ч)."
@@ -1110,7 +1182,7 @@ func (a *App) handleMerchants(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 
-	if len(parts) == 4 && parts[3] == "members" {
+	if len(parts) >= 4 && parts[3] == "members" {
 		a.handleMerchantMembers(w, r, parts, user)
 		return
 	}
@@ -1129,8 +1201,11 @@ func (a *App) handleMerchants(w http.ResponseWriter, r *http.Request, parts []st
 		a.store.mu.Lock()
 		defer a.store.mu.Unlock()
 		merchant := a.store.Merchants[parts[2]]
-		if merchant == nil || !a.store.userOwnsMerchantLocked(user, merchant.ID) {
+		if merchant == nil || !a.store.userCanAccessMerchantLocked(user, merchant.ID) {
 			writeError(w, http.StatusNotFound, "merchant not found")
+			return
+		}
+		if !a.store.requireMerchantPermLocked(w, user, merchant.ID, PermSettings) {
 			return
 		}
 		if strings.TrimSpace(req.Name) != "" {
@@ -1586,6 +1661,7 @@ func (a *App) handleProducts(w http.ResponseWriter, r *http.Request, parts []str
 
 func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
 	if len(parts) == 2 && r.Method == http.MethodPost {
+		a.withIdempotency(w, r, user, func(w http.ResponseWriter) {
 		var req struct {
 			ClientID            string                        `json:"client_id"`
 			Client              ClientInput                   `json:"client"`
@@ -1698,6 +1774,11 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 				writeError(w, http.StatusBadRequest, "merchant is not active")
 				return
 			}
+			if !a.store.requireMerchantPermLocked(w, user, merchant.ID, PermContractWrite) {
+				return
+			}
+		} else if sellerMerchant != nil && !a.store.requireMerchantPermLocked(w, user, sellerMerchant.ID, PermContractWrite) {
+			return
 		}
 		terms, err := calculateTerms(product, req.TermMonths, req.DownPayment, req.InterestRate, true)
 		if err != nil {
@@ -1765,6 +1846,9 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.store.recordEntityAuditLocked(r, user, contract.MerchantID, "contract", contract.ID, "created",
+			fmt.Sprintf("Создан договор %s", contract.Number),
+			map[string]any{"client_id": client.ID, "product_id": product.ID, "total_amount": contract.TotalAmount})
 		payload := map[string]any{
 			"contract":     contract,
 			"guarantor":    a.store.guarantorByContractIDLocked(contract.ID),
@@ -1775,6 +1859,7 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 			payload["client_global_status"] = v.Status
 		}
 		writeJSON(w, http.StatusCreated, payload)
+		})
 		return
 	}
 
@@ -1894,15 +1979,33 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 
+	if len(parts) == 4 && parts[3] == "audit" && r.Method == http.MethodGet {
+		contractID := parts[2]
+		a.store.mu.RLock()
+		contract := a.store.Contracts[contractID]
+		if contract == nil || !a.store.userCanAccessMerchantLocked(user, contract.MerchantID) {
+			a.store.mu.RUnlock()
+			writeError(w, http.StatusNotFound, "contract not found")
+			return
+		}
+		entries := a.store.contractAuditListLocked(contract.MerchantID, contractID, 80)
+		a.store.mu.RUnlock()
+		writeJSON(w, http.StatusOK, entries)
+		return
+	}
+
 	if len(parts) == 4 && parts[3] == "cancel" && r.Method == http.MethodPost {
-		if !a.requirePaidSubscription(w, user, "Управление договорами доступно по тарифу 500 ₽/мес") {
+		if !a.requirePaidSubscription(w, user, "Управление договорами доступно по тарифу 500 ₽/mес") {
 			return
 		}
 		a.store.mu.Lock()
 		defer a.store.mu.Unlock()
 		contract := a.store.Contracts[parts[2]]
-		if contract == nil || !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+		if contract == nil || !a.store.userCanAccessMerchantLocked(user, contract.MerchantID) {
 			writeError(w, http.StatusNotFound, "contract not found")
+			return
+		}
+		if !a.store.requireMerchantPermLocked(w, user, contract.MerchantID, PermContractCancel) {
 			return
 		}
 		if contract.TotalPaid > 0 {
@@ -1915,6 +2018,8 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.store.recordEntityAuditLocked(r, user, contract.MerchantID, "contract", contract.ID, "cancelled",
+			fmt.Sprintf("Отменён договор %s", contract.Number), nil)
 		writeJSON(w, http.StatusOK, contract)
 		return
 	}
@@ -1924,6 +2029,7 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 
 func (a *App) handlePayments(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
 	if len(parts) == 2 && r.Method == http.MethodPost {
+		a.withIdempotency(w, r, user, func(w http.ResponseWriter) {
 		if !a.requirePaidSubscription(w, user, "Запись платежей доступна по тарифу 500 ₽/мес") {
 			return
 		}
@@ -1957,8 +2063,11 @@ func (a *App) handlePayments(w http.ResponseWriter, r *http.Request, parts []str
 			writeError(w, http.StatusBadRequest, "contract or schedule item not found")
 			return
 		}
-		if !a.store.userOwnsMerchantLocked(user, contract.MerchantID) {
+		if !a.store.userCanAccessMerchantLocked(user, contract.MerchantID) {
 			writeError(w, http.StatusForbidden, "contract belongs to another seller")
+			return
+		}
+		if !a.store.requireMerchantPermLocked(w, user, contract.MerchantID, PermPayment) {
 			return
 		}
 		if contract.Status == "cancelled" || contract.Status == "completed" {
@@ -2009,6 +2118,9 @@ func (a *App) handlePayments(w http.ResponseWriter, r *http.Request, parts []str
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.store.recordEntityAuditLocked(r, user, contract.MerchantID, "contract", contract.ID, "payment",
+			fmt.Sprintf("Платёж %s по договору %s: %s", payment.Number, contract.Number, formatRublesDisplay(req.Amount)),
+			map[string]any{"payment_id": payment.ID, "schedule_id": item.ID, "amount": req.Amount})
 		if merchant := a.store.Merchants[contract.MerchantID]; merchant != nil {
 			a.publishSellerEvent(merchant.UserID, "payment.completed", map[string]any{
 				"contract_id": contract.ID,
@@ -2018,6 +2130,7 @@ func (a *App) handlePayments(w http.ResponseWriter, r *http.Request, parts []str
 			})
 		}
 		writeJSON(w, http.StatusCreated, payment)
+		})
 		return
 	}
 
@@ -2271,6 +2384,11 @@ func (a *App) handleImport(w http.ResponseWriter, r *http.Request, parts []strin
 		return
 	}
 	a.store.mu.Lock()
+	merchant := a.store.merchantForSellerAccessLocked(user)
+	if merchant == nil || !a.store.requireMerchantPermLocked(w, user, merchant.ID, PermImport) {
+		a.store.mu.Unlock()
+		return
+	}
 	var resp map[string]any
 	if isRasulWorkbook(file) {
 		imported := a.store.importRasulWorkbook(file, user)
@@ -2403,6 +2521,10 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request, parts []string
 }
 
 func (a *App) handleNotifications(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
+	if len(parts) >= 3 && parts[2] == "remind" && r.Method == http.MethodPost {
+		a.handleSendClientReminder(w, r, user)
+		return
+	}
 	if len(parts) != 2 || r.Method != http.MethodGet {
 		writeError(w, http.StatusNotFound, "not found")
 		return
@@ -2748,6 +2870,12 @@ func (s *Store) reconcileContractLocked(contract *Contract, now time.Time, repor
 		}
 		fixed++
 	}
+	if rasulImport && contract.MonthlyPayment > 0 {
+		items = s.scheduleByContractLocked(contract.ID)
+		if len(items) == contract.TermMonths {
+			adjustScheduleMonthly(items, contract.TotalAmount, contract.MonthlyPayment)
+		}
+	}
 	for _, item := range s.scheduleByContractLocked(contract.ID) {
 		if item.Currency != defaultCurrency {
 			item.Currency = defaultCurrency
@@ -2943,6 +3071,15 @@ func calculateTerms(product *Product, termMonths int, downPayment Money, interes
 	}
 	if interestRate < 0 {
 		return result, errors.New("interest_rate cannot be negative")
+	}
+	// Цена в каталоге / кол. 57 уже включает наценку к себестоимости — не начисляем % повторно.
+	if product.Cost > 0 && product.Price > product.Cost {
+		amounts := rasulDeriveDealAmounts(product.Cost, product.Price, downPayment, termMonths)
+		result.Principal = amounts.Principal
+		result.Commission = amounts.Commission
+		result.TotalAmount = amounts.TotalInstallment
+		result.MonthlyPayment = divideMoney(amounts.TotalInstallment, termMonths, 1)
+		return result, nil
 	}
 	principal := product.Price - downPayment
 	commission := Money(math.Round(float64(principal) * interestRate / 100))
@@ -3456,6 +3593,12 @@ func ensureStoreMaps(store *Store) {
 	if store.MerchantMembers == nil {
 		store.MerchantMembers = map[string]*MerchantMember{}
 	}
+	if store.IdempotencyRecords == nil {
+		store.IdempotencyRecords = map[string]*IdempotencyRecord{}
+	}
+	if store.MobileDeviceTokens == nil {
+		store.MobileDeviceTokens = map[string]*MobileDeviceToken{}
+	}
 }
 
 func (s *Store) saveLocked() error {
@@ -3627,6 +3770,12 @@ func (s *Store) ensureMaps() {
 	if s.SupportReports == nil {
 		s.SupportReports = map[string]*SupportReport{}
 	}
+	if s.ClientReminderLogs == nil {
+		s.ClientReminderLogs = map[string]*ClientReminderLog{}
+	}
+	if s.EntityAuditLogs == nil {
+		s.EntityAuditLogs = map[string]*EntityAuditEntry{}
+	}
 }
 
 func isAdmin(user *User) bool {
@@ -3736,17 +3885,7 @@ func (s *Store) merchantForUserLocked(userID string) *Merchant {
 }
 
 func (s *Store) userOwnsMerchantLocked(user *User, merchantID string) bool {
-	if merchantID == "" {
-		return false
-	}
-	merchant := s.Merchants[merchantID]
-	if merchant == nil || !s.visibleMerchantLocked(user, merchant) {
-		return false
-	}
-	if isAdmin(user) {
-		return true
-	}
-	return merchant.UserID == user.ID
+	return s.userCanAccessMerchantLocked(user, merchantID)
 }
 
 func (s *Store) investorAccessibleLocked(user *User, investor *Investor) bool {

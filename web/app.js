@@ -315,6 +315,8 @@ const state = {
   dealAnalytics: null,
   contractMessages: null,
   supportReports: [],
+  supportReportsStatusFilter: "active",
+  supportReportsCounts: {},
   selectedSupportReportId: "",
 };
 
@@ -480,26 +482,45 @@ function formatClientEmail(email) {
   return value;
 }
 
+function contractMarkupPercentOnCost(contract, product) {
+  let markup = numberOrZero(contract?.interest_rate);
+  const months = numberOrZero(contract?.term_months);
+  const termRow = (product?.installment_terms || []).find((t) => t.months === months);
+  if (termRow?.markup_percent > 0) markup = termRow.markup_percent;
+  return markup;
+}
+
+/** Кол. «Рассрочка» (57): себестоимость + наценка %; не завышать product.price / взнос+тело. */
 function contractSellingPrice(contract, product) {
   const down = numberOrZero(contract?.down_payment);
   const installment = numberOrZero(contract.total_amount);
   const price = numberOrZero(product?.price);
+  const cost = contractCostPrice(product);
+  const fromDeal = down > 0 && installment > 0 ? down + installment : 0;
   const isRasul = String(contract?.notes || "").includes("Импорт Excel «Расул»");
-  if (isRasul) {
-    if (down > 0 && installment > 0) return down + installment;
-    if (price > 0) return price;
-    return installment;
+
+  if (isRasul || cost > 0) {
+    const markup = contractMarkupPercentOnCost(contract, product);
+    const fromCost = markup > 0 ? Math.round(cost * (1 + markup / 100)) : 0;
+    if (fromCost > 0) {
+      if (fromDeal > 0) {
+        const pctDeal = contractCostMarkupPercent(cost, fromDeal);
+        if (fromDeal > fromCost * 1.02 && markup > 0 && pctDeal > markup + 3) return fromCost;
+        if (fromDeal > fromCost * 1.02) return fromCost;
+        return fromDeal;
+      }
+      return fromCost;
+    }
+    if (fromDeal > 0) return fromDeal;
+    return price;
   }
   const term = Math.max(1, numberOrZero(contract?.term_months));
   const monthly = numberOrZero(contract.monthly_payment);
   const candidates = [];
   if (price > 0) candidates.push(price);
-  if (down > 0 && installment > 0) candidates.push(down + installment);
+  if (fromDeal > 0) candidates.push(fromDeal);
   if (down > 0 && monthly > 0 && term > 0) candidates.push(down + monthly * term);
-  if (installment > 0 && monthly > 0 && installment >= monthly * 4) {
-    candidates.push(installment);
-  }
-  return candidates.length ? Math.max(...candidates) : 0;
+  return candidates.length ? Math.min(...candidates.filter((v) => v > 0)) : 0;
 }
 
 function contractCostMarkupPercent(cost, selling) {
@@ -527,7 +548,8 @@ function renderContractFinanceLines(contract, product, { compact = false } = {})
   const remaining = numberOrZero(contract.remaining_amount);
   const rate = contract.interest_rate ?? 0;
   const markupOnCost = contractCostMarkupPercent(cost, selling);
-  const displayMarkup = markupOnCost > 0 ? markupOnCost : rate;
+  const termMarkup = contractMarkupPercentOnCost(contract, product);
+  const displayMarkup = termMarkup > 0 ? termMarkup : markupOnCost > 0 ? markupOnCost : rate;
 
   if (compact) {
     const costBit = cost > 0 ? `себест. ${money(cost)}` : "";
@@ -554,8 +576,8 @@ function renderContractFinanceLines(contract, product, { compact = false } = {})
   rows.push(row("Рассрочка (цена с наценкой)", selling));
   if (displayMarkup > 0) {
     const hint =
-      markupOnCost > 0 && rate > 0 && Math.abs(markupOnCost - rate) > 0.5
-        ? ` <span class="muted">(на себестоимость; в договоре ${rate}% от тела)</span>`
+      markupOnCost > 0 && displayMarkup > 0 && Math.abs(markupOnCost - displayMarkup) > 0.5
+        ? ` <span class="muted">(фактически к себестоимости ${markupOnCost}%)</span>`
         : "";
     rows.push(`<div class="row"><span class="muted">Наценка к себестоимости</span><strong>${displayMarkup}%</strong>${hint}</div>`);
   }
@@ -564,6 +586,296 @@ function renderContractFinanceLines(contract, product, { compact = false } = {})
   rows.push(row("Оплачено по графику", paid));
   rows.push(row("Остаток к оплате", remaining, true));
   return `<div class="contract-finance-lines">${rows.join("")}</div>`;
+}
+
+const SCHEDULE_STATUS_LABELS = {
+  paid: "Оплачен",
+  pending: "Ожидает",
+  partial: "Частично",
+  overdue: "Просрочен",
+};
+
+const CONTRACT_STATUS_LABELS = {
+  active: "Активен",
+  completed: "Завершён",
+  overdue: "Просрочен",
+  cancelled: "Отменён",
+};
+
+function pluralDays(n) {
+  const abs = Math.abs(Math.trunc(n));
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (mod100 >= 11 && mod100 <= 14) return `${n} дней`;
+  if (mod10 === 1) return `${n} день`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} дня`;
+  return `${n} дней`;
+}
+
+function scheduleItemDueAmount(item) {
+  if (!item) return 0;
+  return Math.max(
+    0,
+    numberOrZero(item.total_amount) + numberOrZero(item.penalty_amount) - numberOrZero(item.paid_amount),
+  );
+}
+
+function isScheduleOverdue(item) {
+  if (!item || item.status === "paid") return false;
+  return item.status === "overdue" || numberOrZero(item.days_overdue) > 0;
+}
+
+function computeBuyerContractStats(contract, schedule = [], product = null) {
+  const items = Array.isArray(schedule) ? schedule : [];
+  const paidItems = items.filter((item) => item.status === "paid");
+  const unpaidItems = items.filter((item) => item.status !== "paid");
+  const overdueItems = items.filter((item) => isScheduleOverdue(item));
+  const next = unpaidItems[0] || null;
+  const totalPenalty = items.reduce((sum, item) => sum + numberOrZero(item.penalty_amount), 0);
+  const totalDueNow = unpaidItems.reduce((sum, item) => sum + scheduleItemDueAmount(item), 0);
+  const overdueDue = overdueItems.reduce((sum, item) => sum + scheduleItemDueAmount(item), 0);
+  const maxDaysOverdue = overdueItems.reduce((max, item) => Math.max(max, numberOrZero(item.days_overdue)), 0);
+  const installmentBody = numberOrZero(contract?.total_amount);
+  const sellingTotal = contractSellingPrice(contract, product) || installmentBody;
+  const totalPaid = numberOrZero(contract?.total_paid);
+  const paidPercent =
+    sellingTotal > 0 ? Math.min(100, Math.round((totalPaid / sellingTotal) * 100)) : totalPaid > 0 ? 100 : 0;
+
+  return {
+    currency: contractFinanceCurrency(contract, null),
+    totalAmount: sellingTotal,
+    installmentBody,
+    totalPaid,
+    remaining: numberOrZero(contract?.remaining_amount),
+    downPayment: numberOrZero(contract?.down_payment),
+    monthlyPayment: numberOrZero(contract?.monthly_payment),
+    termMonths: numberOrZero(contract?.term_months),
+    startDate: contract?.start_date || "",
+    endDate: contract?.end_date || "",
+    paymentsTotal: items.length,
+    paymentsPaid: paidItems.length,
+    paymentsLeft: unpaidItems.length,
+    paymentsOverdue: overdueItems.length,
+    totalPenalty,
+    totalDueNow,
+    overdueDue,
+    maxDaysOverdue,
+    overdueItems,
+    hasOverdue: overdueItems.length > 0 || contract?.status === "overdue",
+    next,
+    nextDue: scheduleItemDueAmount(next),
+    paidPercent,
+  };
+}
+
+function computeBuyerPortalSummary(contractRows = []) {
+  const summary = {
+    contractsCount: contractRows.length,
+    totalAmount: 0,
+    totalPaid: 0,
+    totalRemaining: 0,
+    totalDueNow: 0,
+    overdueDue: 0,
+    paymentsLeft: 0,
+    paymentsOverdue: 0,
+    totalPenalty: 0,
+    maxDaysOverdue: 0,
+    currency: "RUB",
+  };
+  contractRows.forEach((row) => {
+    const stats = computeBuyerContractStats(row.contract, row.schedule, row.product);
+    summary.currency = stats.currency || summary.currency;
+    summary.totalAmount += stats.totalAmount;
+    summary.totalPaid += stats.totalPaid;
+    summary.totalRemaining += stats.remaining;
+    summary.totalDueNow += stats.totalDueNow;
+    summary.overdueDue += stats.overdueDue;
+    summary.paymentsLeft += stats.paymentsLeft;
+    summary.paymentsOverdue += stats.paymentsOverdue;
+    summary.totalPenalty += stats.totalPenalty;
+    summary.maxDaysOverdue = Math.max(summary.maxDaysOverdue, stats.maxDaysOverdue);
+  });
+  return summary;
+}
+
+function buyerPill(status, kind = "schedule") {
+  const map = kind === "contract" ? CONTRACT_STATUS_LABELS : SCHEDULE_STATUS_LABELS;
+  const cls = {
+    active: "success",
+    completed: "success",
+    paid: "success",
+    pending: "neutral",
+    partial: "warning",
+    overdue: "danger",
+    cancelled: "danger",
+  };
+  return `<span class="pill ${cls[status] || "neutral"}">${map[status] || status || "—"}</span>`;
+}
+
+function renderBuyerStatCard(label, value, { emphasis = false, danger = false } = {}) {
+  const mod = [emphasis ? "buyer-stat--emphasis" : "", danger ? "buyer-stat--danger" : ""].filter(Boolean).join(" ");
+  return `<div class="buyer-stat ${mod}"><span class="buyer-stat-label">${escapeHtml(label)}</span><strong>${value}</strong></div>`;
+}
+
+function renderBuyerPortalSummaryHTML(summary) {
+  if (!summary.contractsCount) return "";
+  const penaltyBit =
+    summary.totalPenalty > 0
+      ? renderBuyerStatCard("Пени по графику", money(summary.totalPenalty), { danger: true })
+      : "";
+  const overdueBit =
+    summary.paymentsOverdue > 0
+      ? renderBuyerStatCard(
+          "Просрочено платежей",
+          String(summary.paymentsOverdue),
+          { danger: true },
+        ) + renderBuyerStatCard("К погашению с пенями", money(summary.overdueDue), { danger: true, emphasis: true })
+      : "";
+  return `
+    <h2 class="buyer-section-title">Ваши рассрочки</h2>
+    <div class="buyer-stat-grid buyer-stat-grid--summary">
+      ${renderBuyerStatCard("Договоров", String(summary.contractsCount))}
+      ${renderBuyerStatCard("Сумма рассрочек", money(summary.totalAmount))}
+      ${renderBuyerStatCard("Оплачено", money(summary.totalPaid), { emphasis: true })}
+      ${renderBuyerStatCard("Осталось", money(summary.totalRemaining), { emphasis: true })}
+      ${renderBuyerStatCard("К оплате по графику", money(summary.totalDueNow))}
+      ${renderBuyerStatCard("Платежей осталось", String(summary.paymentsLeft))}
+      ${penaltyBit}
+      ${overdueBit}
+    </div>`;
+}
+
+function renderBuyerOverdueAlertsHTML(contractRows) {
+  const blocks = contractRows
+    .map((row) => {
+      const stats = computeBuyerContractStats(row.contract, row.schedule, row.product);
+      if (!stats.hasOverdue) return "";
+      const product = row.product?.name || "Товар";
+      const lines = stats.overdueItems
+        .map((item) => {
+          const due = scheduleItemDueAmount(item);
+          const penalty = numberOrZero(item.penalty_amount);
+          const days = numberOrZero(item.days_overdue);
+          return `<li><strong>№${item.installment_number}</strong> · срок ${escapeHtml(item.due_date)} · к оплате <strong>${money(due)}</strong>${penalty > 0 ? ` (пеня ${money(penalty)})` : ""}${days > 0 ? ` · ${pluralDays(days)}` : ""}</li>`;
+        })
+        .join("");
+      return `
+        <div class="buyer-alert buyer-alert--danger">
+          <strong>Просрочка · ${escapeHtml(row.contract.number)}</strong>
+          <p class="muted">${escapeHtml(product)} · ${escapeHtml(row.merchant?.name || "Продавец")}</p>
+          <p>Нужно погасить <strong>${money(stats.overdueDue)}</strong>${stats.maxDaysOverdue > 0 ? ` · максимум ${pluralDays(stats.maxDaysOverdue)}` : ""}</p>
+          <ul class="buyer-overdue-list">${lines}</ul>
+        </div>`;
+    })
+    .filter(Boolean);
+  return blocks.join("");
+}
+
+function renderBuyerContractCardHTML(
+  { contract, product, merchant, schedule, yookassa_enabled: yookassaEnabled },
+  { allowPay = true } = {},
+) {
+  const yookassa = allowPay && Boolean(yookassaEnabled);
+  const stats = computeBuyerContractStats(contract, schedule, product);
+  const currency = stats.currency;
+  const progressPct = stats.paidPercent;
+  const next = stats.next;
+  const termLine = [
+    stats.termMonths ? `${stats.termMonths} мес.` : "",
+    stats.startDate ? `с ${stats.startDate}` : "",
+    stats.endDate ? `до ${stats.endDate}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const overdueBlock = stats.hasOverdue
+    ? `
+      <div class="buyer-alert buyer-alert--danger buyer-alert--compact">
+        <strong>Просроченные платежи: ${stats.paymentsOverdue}</strong>
+        <p>К погашению с учётом пеней: <strong>${money(stats.overdueDue)} ${currency}</strong>${stats.maxDaysOverdue > 0 ? ` · до ${pluralDays(stats.maxDaysOverdue)}` : ""}</p>
+      </div>`
+    : "";
+
+  const nextBlock = next
+    ? `
+      <div class="buyer-next-payment${stats.hasOverdue && isScheduleOverdue(next) ? " buyer-next-payment--overdue" : ""}">
+        <span class="buyer-next-payment-label">Ближайший платёж</span>
+        <p><strong>${escapeHtml(next.due_date)}</strong> · платёж ${money(next.total_amount)}${numberOrZero(next.penalty_amount) > 0 ? ` + пеня ${money(next.penalty_amount)}` : ""}</p>
+        <p class="buyer-next-payment-due">К оплате: <strong>${money(stats.nextDue)} ${currency}</strong>${isScheduleOverdue(next) && numberOrZero(next.days_overdue) > 0 ? ` · ${pluralDays(next.days_overdue)}` : ""}</p>
+        ${
+          yookassa
+            ? `<button type="button" class="primary" data-pay-installment="${contract.id}:${next.id}">Оплатить ${money(stats.nextDue)}</button>`
+            : allowPay
+              ? `<p class="muted">Онлайн-оплата у этого продавца пока недоступна — свяжитесь с продавцом.</p>`
+              : ""
+        }
+      </div>`
+    : `<p class="muted buyer-next-payment">Все платежи по графику отмечены как оплаченные.</p>`;
+
+  const scheduleRows = schedule.map((item) => {
+    const due = scheduleItemDueAmount(item);
+    const penalty = numberOrZero(item.penalty_amount);
+    const days = numberOrZero(item.days_overdue);
+    const payBtn =
+      item.status !== "paid" && yookassa && due > 0
+        ? `<button type="button" class="secondary" data-pay-installment="${contract.id}:${item.id}">Оплатить</button>`
+        : "";
+    const overdueCell =
+      days > 0 || item.status === "overdue"
+        ? `<span class="pill danger">${days > 0 ? pluralDays(days) : "Просрочен"}</span>`
+        : "—";
+    return [
+      item.installment_number,
+      item.due_date,
+      money(item.total_amount),
+      penalty > 0 ? money(penalty) : "—",
+      money(due),
+      money(item.paid_amount),
+      buyerPill(item.status),
+      overdueCell,
+      payBtn,
+    ];
+  });
+
+  return `
+    <article class="buyer-contract-card${stats.hasOverdue ? " buyer-contract-card--overdue" : ""}">
+      <div class="buyer-contract-head">
+        <div>
+          <strong>${escapeHtml(contract.number)}</strong>
+          <p class="buyer-contract-product">${escapeHtml(product?.name || "Товар")}</p>
+          <p class="muted">${escapeHtml(merchant?.name || "Продавец")}</p>
+        </div>
+        ${buyerPill(contract.status, "contract")}
+      </div>
+      ${overdueBlock}
+      <div class="buyer-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPct}" aria-label="Оплачено по договору">
+        <div class="buyer-progress-bar" style="width:${progressPct}%"></div>
+      </div>
+      <p class="muted buyer-progress-caption">Оплачено ${money(stats.totalPaid)} из ${money(stats.totalAmount)} ${currency} (${progressPct}%) · в рассрочку ${money(stats.installmentBody)}</p>
+      <div class="buyer-stat-grid">
+        ${renderBuyerStatCard("Итого по договору", `${money(stats.totalAmount)} ${currency}`)}
+        ${renderBuyerStatCard("Первый взнос", money(stats.downPayment))}
+        ${renderBuyerStatCard("Тело рассрочки", money(stats.installmentBody))}
+        ${renderBuyerStatCard("Оплачено", money(stats.totalPaid), { emphasis: true })}
+        ${renderBuyerStatCard("Осталось", money(stats.remaining), { emphasis: true })}
+        ${renderBuyerStatCard("Ежемесячный платёж", money(stats.monthlyPayment))}
+        ${renderBuyerStatCard("Платежей", `${stats.paymentsPaid} из ${stats.paymentsTotal}`)}
+        ${renderBuyerStatCard("Осталось платежей", String(stats.paymentsLeft))}
+        ${stats.totalPenalty > 0 ? renderBuyerStatCard("Пени", money(stats.totalPenalty), { danger: true }) : ""}
+        ${termLine ? renderBuyerStatCard("Срок", escapeHtml(termLine)) : ""}
+      </div>
+      ${nextBlock}
+      <details class="buyer-schedule-details" open>
+        <summary>График платежей (${stats.paymentsPaid}/${stats.paymentsTotal} оплачено)</summary>
+        <div class="table-wrap buyer-schedule-table-wrap">
+          ${table(
+            ["№", "Дата", "Платёж", "Пеня", "К оплате", "Оплачено", "Статус", "Просрочка", ""],
+            scheduleRows,
+            "График пуст.",
+          )}
+        </div>
+      </details>
+    </article>`;
 }
 
 function moneyInt(value) {
@@ -783,6 +1095,20 @@ function isAdminUser(user = state.user) {
 function isSellerUser(user = state.user) {
   return user?.role === "seller";
 }
+
+function canTeam(perm) {
+  const access = state.teamAccess;
+  if (!isSellerUser()) return false;
+  if (!access || !Array.isArray(access.permissions)) return true;
+  return access.permissions.includes(perm);
+}
+
+const AUDIT_ACTION_LABELS = {
+  created: "Создан",
+  updated: "Изменён",
+  cancelled: "Отменён",
+  payment: "Платёж",
+};
 
 function buyerDisplayName(user = state.user) {
   const name = `${user?.first_name || ""} ${user?.last_name || ""}`.trim();
@@ -1357,26 +1683,31 @@ function renderAccountSettings() {
     return;
   }
   if (isBuyerUser(user)) {
-    $("accountSettings").innerHTML = renderAccountDangerZone(user);
-    $("linkedAccounts").innerHTML = "";
+    $("accountSettings").innerHTML = `
+      ${renderAccountEmailSection(user)}
+      ${renderAccountDangerZone(user)}
+    `;
+    bindAccountEmailSection();
     bindAccountDangerZone();
+    loadAuthProviders().finally(() => renderLinkedAccounts());
     return;
   }
   if (isAdminUser()) {
     $("accountSettings").innerHTML = `
     <div class="item">
       <strong>${escapeHtml(user.first_name)} ${escapeHtml(user.last_name)}</strong>
-      <div class="muted">${escapeHtml(user.email)}</div>
       <span class="pill success">Администратор</span>
-      <p class="muted" style="margin-top:8px">Технический доступ: управление аккаунтами платформы.</p>
-    </div>`;
-    $("linkedAccounts").innerHTML = "";
+      <p class="muted" style="margin-top:8px">Управление аккаунтами платформы, почта и способы входа — ниже.</p>
+    </div>
+    ${renderAccountEmailSection(user)}
+    `;
+    bindAccountEmailSection();
+    loadAuthProviders().finally(() => renderLinkedAccounts());
     return;
   }
   $("accountSettings").innerHTML = `
     <div class="item">
       <strong>${user.first_name} ${user.last_name}</strong>
-      <div class="muted">${user.email || "Gmail не привязан"}</div>
       <div>${platformReady(user) ? '<span class="pill success">Gmail подтверждён</span>' : '<span class="pill warning">Нужно подтвердить Gmail</span>'}</div>
       ${state.subscription?.applies ? `<div class="muted">${subscriptionActive() ? "Тариф: полный доступ" : `Пробный тариф · договоров ${state.subscription.trial_contracts_remaining}/${state.subscription.trial_contracts_limit}`}</div>` : ""}
       ${!subscriptionActive() && state.subscription?.applies ? `
@@ -1385,12 +1716,14 @@ function renderAccountSettings() {
         </button>
       ` : ""}
     </div>
+    ${renderAccountEmailSection(user)}
     ${renderAccountDangerZone(user)}
   `;
+  bindAccountEmailSection();
   const payBtn = $("paySubscriptionBtn");
   if (payBtn) payBtn.onclick = paySubscription;
   bindAccountDangerZone();
-  renderLinkedAccounts();
+  loadAuthProviders().finally(() => renderLinkedAccounts());
 }
 
 function renderAccountDangerZone(user) {
@@ -1495,16 +1828,136 @@ async function selfDeleteAccount() {
   }
 }
 
+function renderAccountEmailSection(user) {
+  if (!user) return "";
+  const isSeller = user.role === "seller";
+  const isAdmin = user.role === "admin";
+  let hint = "На новый адрес придёт код подтверждения.";
+  if (isSeller) {
+    hint = "Для продавца используется только Gmail (@gmail.com). На новый адрес придёт код подтверждения.";
+  } else if (isAdmin) {
+    hint = "Для администратора можно указать любой рабочий email. На новый адрес придёт код подтверждения.";
+  }
+  const current = user.email_verified
+    ? escapeHtml(user.email || "—")
+    : escapeHtml(user.pending_email || user.email || "—");
+  const verifiedPill = user.email_verified
+    ? '<span class="pill success">подтверждён</span>'
+    : '<span class="pill warning">не подтверждён</span>';
+  if (!platformReady(user) && !user.pending_email) {
+    return `
+      <div class="item account-email-panel">
+        <h3>Почта для входа</h3>
+        <p class="muted">Сначала подтвердите email на экране после входа (код из письма).</p>
+      </div>`;
+  }
+  return `
+    <div class="item account-email-panel">
+      <h3>Почта для входа</h3>
+      <p class="muted">Текущий: <strong>${current}</strong> ${verifiedPill}</p>
+      <p class="muted">${hint}</p>
+      <form id="accountChangeEmailForm" class="form account-email-form">
+        <label>Новый email<input name="email" type="email" required placeholder="${isSeller ? "name@gmail.com" : "admin@example.com"}" /></label>
+        <button type="submit" class="secondary">Отправить код</button>
+      </form>
+      <form id="accountVerifyEmailForm" class="form account-email-form hidden">
+        <label>Код из письма<input name="code" inputmode="numeric" autocomplete="one-time-code" required /></label>
+        <button type="submit" class="primary">Подтвердить почту</button>
+        <button type="button" class="secondary" id="accountEmailResendBtn">Отправить код повторно</button>
+      </form>
+      <p id="accountEmailHint" class="muted hidden"></p>
+    </div>`;
+}
+
+function bindAccountEmailSection() {
+  const changeForm = $("accountChangeEmailForm");
+  const verifyForm = $("accountVerifyEmailForm");
+  const hint = $("accountEmailHint");
+  if (!changeForm || !verifyForm) return;
+
+  changeForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const email = changeForm.querySelector('[name="email"]')?.value?.trim();
+    if (!email) return;
+    try {
+      beginLoading("Отправка кода…");
+      const response = await api("/api/auth/email/send-code", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      state.pendingVerifyEmail = response.email || email;
+      verifyForm.classList.remove("hidden");
+      if (hint) {
+        hint.classList.remove("hidden");
+        hint.textContent = `Код отправлен на ${state.pendingVerifyEmail}. Проверьте «Спам».`;
+      }
+      showToast("Код отправлен", "success");
+    } catch (error) {
+      showToast(translateApiError(error.message), "danger");
+    } finally {
+      endLoading();
+    }
+  };
+
+  verifyForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const email = state.pendingVerifyEmail || changeForm.querySelector('[name="email"]')?.value?.trim();
+    const code = verifyForm.querySelector('[name="code"]')?.value?.trim();
+    if (!email || !code) return;
+    try {
+      beginLoading("Проверка…");
+      const response = await api("/api/auth/email/verify", {
+        method: "POST",
+        body: JSON.stringify({ email, code }),
+      });
+      applyAuthResponse(response);
+      state.pendingVerifyEmail = "";
+      renderAccountSettings();
+      showToast("Почта обновлена", "success");
+    } catch (error) {
+      showToast(translateApiError(error.message), "danger");
+    } finally {
+      endLoading();
+    }
+  };
+
+  $("accountEmailResendBtn")?.addEventListener("click", async () => {
+    const email = state.pendingVerifyEmail || changeForm.querySelector('[name="email"]')?.value?.trim();
+    if (!email) return;
+    try {
+      const response = await api("/api/auth/email/send-code", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      state.pendingVerifyEmail = response.email || email;
+      if (hint) {
+        hint.classList.remove("hidden");
+        hint.textContent = `Код повторно отправлен на ${state.pendingVerifyEmail}`;
+      }
+      showToast("Код отправлен повторно", "success");
+    } catch (error) {
+      showToast(translateApiError(error.message), "danger");
+    }
+  });
+}
+
 function renderLinkedAccounts() {
   const wrap = $("linkedAccounts");
   if (!wrap) return;
   const user = state.user;
+  if (!user) {
+    wrap.innerHTML = "";
+    return;
+  }
   if (!platformReady(user)) {
-    wrap.innerHTML = `<p class="muted linked-hint">Привязка VK и Telegram доступна после подтверждения Gmail.</p>`;
+    wrap.innerHTML = `<p class="muted linked-hint">Привязка Google, VK и Telegram доступна после подтверждения почты.</p>`;
     return;
   }
   const providers = state.authProviders || {};
   const rows = [];
+  if (providers.google) {
+    rows.push(linkedAccountRow("Google", Boolean(user.google_id || user.google_email_linked), "google"));
+  }
   if (providers.vk) {
     rows.push(linkedAccountRow("VK", Boolean(user.vk_id), "vk"));
   }
@@ -1512,17 +1965,20 @@ function renderLinkedAccounts() {
     rows.push(linkedAccountRow("Telegram", Boolean(user.telegram_id), "telegram"));
   }
   if (!rows.length) {
-    wrap.innerHTML = `<p class="muted linked-hint">VK и Telegram не настроены на сервере.</p>`;
+    wrap.innerHTML = `<p class="muted linked-hint">OAuth не настроен на сервере.</p>`;
     return;
   }
   wrap.innerHTML = `
     <h3>Связанные аккаунты</h3>
-    <p class="muted linked-hint">Можно привязать или отвязать VK и Telegram, если Gmail уже подтверждён.</p>
+    <p class="muted linked-hint">Привязка и отвязка способов входа. Нельзя отвязать последний способ.</p>
     ${rows.join("")}
     <div id="telegramLinkWrap" class="telegram-link-wrap hidden"></div>
   `;
   wrap.querySelectorAll("[data-unlink]").forEach((button) => {
     button.addEventListener("click", () => unlinkProvider(button.dataset.unlink));
+  });
+  wrap.querySelectorAll("[data-link-google]").forEach((button) => {
+    button.addEventListener("click", () => linkGoogleAccount());
   });
   wrap.querySelectorAll("[data-link-vk]").forEach((button) => {
     button.addEventListener("click", () => linkVKAccount());
@@ -1541,15 +1997,29 @@ function linkedAccountRow(name, linked, provider) {
       </div>
     `;
   }
-  const action = provider === "vk"
-    ? `<button type="button" class="oauth-btn vk" data-link-vk>Привязать VK</button>`
-    : `<button type="button" class="oauth-btn" data-link-telegram>Привязать Telegram</button>`;
+  let action = "";
+  if (provider === "google") {
+    action = `<button type="button" class="oauth-btn google" data-link-google>Привязать Google</button>`;
+  } else if (provider === "vk") {
+    action = `<button type="button" class="oauth-btn vk" data-link-vk>Привязать VK</button>`;
+  } else {
+    action = `<button type="button" class="oauth-btn" data-link-telegram>Привязать Telegram</button>`;
+  }
   return `
     <div class="linked-row">
       <div><strong>${name}</strong><div class="muted">Не привязан</div></div>
       ${action}
     </div>
   `;
+}
+
+async function linkGoogleAccount() {
+  try {
+    const response = await api("/api/auth/oauth/google/link/start", { method: "POST" });
+    window.location.href = response.url;
+  } catch (error) {
+    showToast(`Google: ${error.message}`, "danger");
+  }
 }
 
 async function linkVKAccount() {
@@ -1726,6 +2196,12 @@ function navigate(page, options = {}) {
     renderAccountSettings();
     renderMfaSettings();
     renderYooKassaSettingsPanel();
+    renderTelegramSettingsPanel();
+    renderClientReminderSettingsPanel();
+    renderMerchantTeamPanel();
+  }
+  if (page === "merchants") {
+    renderMerchants();
   }
   if (page === "billing") {
     renderBillingPage();
@@ -2033,10 +2509,13 @@ function closeContractDetail() {
   renderSchedule();
 }
 
+const PLATFORM_ACCOUNTS_VISIBLE = 5;
+const PLATFORM_ACCOUNTS_SEARCH_MAX = 50;
+
 async function refreshAdminData(options = {}) {
   const { timeoutMs = 25000 } = options;
   const [users, changes, globalPending] = await Promise.all([
-    api("/api/users?summary=1", { timeoutMs }),
+    api("/api/users", { timeoutMs }),
     api("/api/admin/client-data-changes?status=pending", { timeoutMs }).catch(() => []),
     api("/api/admin/global-clients?status=pending", { timeoutMs }).catch(() => []),
   ]);
@@ -2062,9 +2541,51 @@ function formatBytes(n) {
 }
 
 async function loadSupportReports(options = {}) {
-  const data = await api("/api/admin/support-reports", { timeoutMs: options.timeoutMs || 25000 });
+  const status = state.supportReportsStatusFilter || "active";
+  const data = await api(`/api/admin/support-reports?status=${encodeURIComponent(status)}`, {
+    timeoutMs: options.timeoutMs || 25000,
+  });
   state.supportReports = Array.isArray(data?.items) ? data.items : [];
+  state.supportReportsCounts = data?.counts && typeof data.counts === "object" ? data.counts : {};
+  const visibleIds = new Set(state.supportReports.map((item) => item.id));
+  if (state.selectedSupportReportId && !visibleIds.has(state.selectedSupportReportId)) {
+    state.selectedSupportReportId = "";
+  }
   renderSupportReports();
+  syncSupportReportsStatusFilterOptions();
+}
+
+function syncSupportReportsStatusFilterOptions() {
+  const select = $("supportReportsStatusFilter");
+  if (!select) return;
+  const counts = state.supportReportsCounts || {};
+  const labels = {
+    active: "Активные",
+    open: "Новые",
+    in_progress: "В работе",
+    waiting_user: "Ждём ответа",
+    resolved: "Решённые",
+    closed: "Закрытые",
+    archive: "Архив",
+    all: "Все",
+  };
+  select.querySelectorAll("option").forEach((option) => {
+    const key = option.value;
+    const base = labels[key] || option.textContent.split(" (")[0];
+    const n = counts[key];
+    option.textContent = typeof n === "number" ? `${base} (${n})` : base;
+  });
+  select.value = state.supportReportsStatusFilter || "active";
+}
+
+function bindSupportReportsFilter() {
+  const select = $("supportReportsStatusFilter");
+  if (!select || select.dataset.bound === "1") return;
+  select.dataset.bound = "1";
+  select.addEventListener("change", () => {
+    state.supportReportsStatusFilter = select.value || "active";
+    loadSupportReports().catch((error) => showToast(translateApiError(error.message), "danger"));
+  });
 }
 
 function renderSupportReports() {
@@ -2072,9 +2593,20 @@ function renderSupportReports() {
   const detail = $("supportReportDetail");
   if (!list) return;
   const items = state.supportReports || [];
+  const filter = state.supportReportsStatusFilter || "active";
+  const emptyByFilter = {
+    active: "Нет активных обращений. Решённые и закрытые — в «Архив».",
+    archive: "Архив пуст.",
+    all: "Пока нет отчётов от пользователей.",
+    open: "Нет обращений со статусом «Новая».",
+    in_progress: "Нет обращений «В работе».",
+    waiting_user: "Нет обращений «Ждём ответа».",
+    resolved: "Нет решённых обращений.",
+    closed: "Нет закрытых обращений.",
+  };
   if (!items.length) {
     list.className = "list empty";
-    list.textContent = "Пока нет отчётов от пользователей.";
+    list.textContent = emptyByFilter[filter] || "Нет отчётов для выбранного фильтра.";
     if (detail) {
       detail.className = "empty";
       detail.textContent = "Выберите отчёт в списке слева.";
@@ -2088,8 +2620,11 @@ function renderSupportReports() {
       const who = escapeHtml(item.user_email || item.user_id || "Гость");
       const preview = escapeHtml(String(item.message || "").slice(0, 120));
       const active = state.selectedSupportReportId === item.id ? " active" : "";
+      const statusPill = supportStatusPill(item.status, item.status_label);
+      const slaPill = supportSLAPill(item.sla_state, item.sla_label);
       return `<button type="button" class="item support-report-item${active}" data-support-report-id="${escapeHtml(item.id)}">
-        <div class="item-row"><strong>${when}</strong><span class="pill neutral">${who}</span></div>
+        <div class="item-row"><strong>${when}</strong>${statusPill}${slaPill}</div>
+        <div class="item-row"><span class="pill neutral">${who}</span><span class="muted">${escapeHtml(item.priority_label || "")}</span></div>
         <p class="muted">${preview}${(item.message || "").length > 120 ? "…" : ""}</p>
       </button>`;
     })
@@ -2121,6 +2656,23 @@ async function openSupportReportDetail(reportId) {
   renderSupportReportDetail(data?.report || null);
 }
 
+function supportStatusPill(status, label) {
+  const map = {
+    open: "pending",
+    in_progress: "warning",
+    waiting_user: "neutral",
+    resolved: "success",
+    closed: "neutral",
+  };
+  const kind = map[status] || "neutral";
+  return `<span class="pill ${kind}">${escapeHtml(label || status || "—")}</span>`;
+}
+
+function supportSLAPill(state, label) {
+  const map = { ok: "success", warning: "warning", breached: "overdue" };
+  return `<span class="pill ${map[state] || "neutral"}">${escapeHtml(label || "SLA")}</span>`;
+}
+
 function renderSupportReportDetail(report) {
   const detail = $("supportReportDetail");
   if (!detail) return;
@@ -2131,11 +2683,35 @@ function renderSupportReportDetail(report) {
   }
   detail.className = "item support-report-detail";
   const when = report.created_at ? new Date(report.created_at).toLocaleString("ru-RU") : "—";
+  const due = report.due_at ? new Date(report.due_at).toLocaleString("ru-RU") : "—";
+  const firstResp = report.first_response_at ? new Date(report.first_response_at).toLocaleString("ru-RU") : "—";
+  const replies = Array.isArray(report.replies) ? report.replies : [];
   detail.innerHTML = `
     <div class="item-row">
       <strong>${escapeHtml(when)}</strong>
-      <span class="pill neutral">${escapeHtml(report.user_email || report.user_id || "Гость")}</span>
+      ${supportStatusPill(report.status, report.status_label)}
+      ${supportSLAPill(report.sla_state, report.sla_label)}
     </div>
+    <p><strong>Автор:</strong> ${escapeHtml(report.user_email || report.user_id || "Гость")}</p>
+    <p><strong>SLA до:</strong> ${escapeHtml(due)} · <strong>Первый ответ:</strong> ${escapeHtml(firstResp)}</p>
+    <div class="grid two support-report-admin-form">
+      <label>Статус
+        <select id="supportReportStatusSelect">
+          <option value="open" ${report.status === "open" ? "selected" : ""}>Новая</option>
+          <option value="in_progress" ${report.status === "in_progress" ? "selected" : ""}>В работе</option>
+          <option value="waiting_user" ${report.status === "waiting_user" ? "selected" : ""}>Ждём ответа</option>
+          <option value="resolved" ${report.status === "resolved" ? "selected" : ""}>Решена</option>
+          <option value="closed" ${report.status === "closed" ? "selected" : ""}>Закрыта</option>
+        </select>
+      </label>
+      <label>Приоритет
+        <select id="supportReportPrioritySelect">
+          <option value="normal" ${report.priority === "normal" ? "selected" : ""}>Обычная (24 ч)</option>
+          <option value="urgent" ${report.priority === "urgent" ? "selected" : ""}>Срочная (4 ч)</option>
+        </select>
+      </label>
+    </div>
+    <button type="button" class="secondary" id="supportReportSaveMetaBtn">Сохранить статус</button>
     <p><strong>Страница:</strong> ${report.page_url ? `<a href="${escapeHtml(report.page_url)}" target="_blank" rel="noopener">${escapeHtml(report.page_url)}</a>` : "—"}</p>
     <p><strong>Раздел:</strong> ${escapeHtml(report.app_page || "—")}</p>
     <p><strong>IP:</strong> ${escapeHtml(report.ip || "—")}</p>
@@ -2146,6 +2722,31 @@ function renderSupportReportDetail(report) {
       <button type="button" class="secondary" data-download-support="${escapeHtml(report.id)}" data-download-kind="har">Скачать HAR (${formatBytes(report.har_size)})</button>
       <button type="button" class="secondary" data-download-support="${escapeHtml(report.id)}" data-download-kind="attachment">Скачать вложение (${formatBytes(report.attachment_size)})</button>
     </div>
+    <div class="panel section-gap">
+      <h4>Ответ продавцу</h4>
+      <p class="muted">Текст уйдёт в Telegram, если у продавца привязан Telegram (вход через Telegram).</p>
+      <form id="supportReportReplyForm" class="form">
+        <label>Сообщение<textarea id="supportReportReplyMessage" rows="4" required placeholder="Опишите решение или уточняющий вопрос…"></textarea></label>
+        <button type="submit" class="primary">Отправить ответ</button>
+      </form>
+    </div>
+    <div class="panel">
+      <h4>История ответов</h4>
+      <div class="list">
+        ${
+          replies.length
+            ? replies
+                .map((row) => {
+                  const t = row.created_at ? new Date(row.created_at).toLocaleString("ru-RU") : "";
+                  const who = escapeHtml(row.admin_email || row.admin_user_id || "Админ");
+                  const tg = row.telegram_sent ? '<span class="pill success">Telegram</span>' : '<span class="pill warning">без Telegram</span>';
+                  return `<div class="item"><div class="item-row"><strong>${who}</strong><span class="muted">${escapeHtml(t)}</span>${tg}</div><pre class="support-report-message">${escapeHtml(row.message || "")}</pre></div>`;
+                })
+                .join("")
+            : '<div class="empty">Ответов пока нет.</div>'
+        }
+      </div>
+    </div>
   `;
   detail.querySelectorAll("[data-download-support]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -2154,6 +2755,44 @@ function renderSupportReportDetail(report) {
       );
     });
   });
+  $("supportReportSaveMetaBtn")?.addEventListener("click", () => {
+    saveSupportReportMeta(report.id).catch((err) => showToast(translateApiError(err.message), "danger"));
+  });
+  $("supportReportReplyForm")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendSupportReportReply(report.id).catch((err) => showToast(translateApiError(err.message), "danger"));
+  });
+}
+
+async function saveSupportReportMeta(reportId) {
+  const status = $("supportReportStatusSelect")?.value;
+  const priority = $("supportReportPrioritySelect")?.value;
+  const data = await api(`/api/admin/support-reports/${encodeURIComponent(reportId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status, priority }),
+  });
+  showToast("Статус обновлён", "success");
+  if (data?.report) {
+    state.selectedSupportReportId = reportId;
+    renderSupportReportDetail(data.report);
+    await loadSupportReports();
+  }
+}
+
+async function sendSupportReportReply(reportId) {
+  const message = ($("supportReportReplyMessage")?.value || "").trim();
+  if (!message) return;
+  const data = await api(`/api/admin/support-reports/${encodeURIComponent(reportId)}/reply`, {
+    method: "POST",
+    body: JSON.stringify({ message }),
+  });
+  const tg = data?.reply?.telegram_sent;
+  showToast(tg ? "Ответ отправлен (Telegram доставлен)" : "Ответ сохранён (Telegram не доставлен — нет привязки)", tg ? "success" : "warning");
+  if (data?.report) {
+    state.selectedSupportReportId = reportId;
+    renderSupportReportDetail(data.report);
+    await loadSupportReports();
+  }
 }
 
 async function downloadSupportReportFile(reportId, kind) {
@@ -2250,6 +2889,9 @@ function applyBootstrapData(boot) {
     clientReviews: boot.reviews || [],
     users: clients,
     yookassaSettings: boot.yookassa_settings || null,
+    telegramSettings: boot.telegram_settings || null,
+    clientReminderSettings: boot.client_reminder_settings || null,
+    teamAccess: boot.team_access || null,
     investorOverview: boot.investor_overview || null,
     earnings: boot.earnings || null,
     monthlyAnalytics: boot.monthly_analytics || [],
@@ -2555,6 +3197,9 @@ function renderAll() {
   renderBillingPage();
   renderMfaSettings();
   renderYooKassaSettingsPanel();
+  renderTelegramSettingsPanel();
+  renderClientReminderSettingsPanel();
+  renderMerchantTeamPanel();
   renderSubscriptionUI();
   updateNavMode();
   const themeToggle = $("darkModeToggle");
@@ -2593,6 +3238,104 @@ function renderYooKassaSettingsPanel() {
     lines.push('<span class="pill warning">Укажите Shop ID и секретный ключ</span>');
   }
   hint.innerHTML = lines.join("<br>") || "";
+}
+
+function renderTelegramSettingsPanel() {
+  const panel = $("telegramSettingsPanel");
+  const form = $("telegramSettingsForm");
+  if (!panel) return;
+  const show = isSellerUser() && platformReady();
+  panel.classList.toggle("hidden", !show);
+  if (!show || !form) return;
+  const cfg = state.telegramSettings;
+  if (!cfg) return;
+  const tokenInput = form.querySelector('[name="bot_token"]');
+  const idsInput = form.querySelector('[name="allowed_user_ids"]');
+  const hookInput = form.querySelector('[name="register_webhook"]');
+  if (idsInput && document.activeElement !== idsInput) {
+    const ids = Array.isArray(cfg.allowed_user_ids) ? cfg.allowed_user_ids : [];
+    idsInput.value = ids.join(", ");
+  }
+  if (tokenInput && document.activeElement !== tokenInput) tokenInput.value = "";
+  if (hookInput) hookInput.checked = true;
+  const hint = $("telegramSettingsHint");
+  if (!hint) return;
+  const lines = [];
+  if (cfg.bot_username) {
+    lines.push(`Бот: <a href="https://t.me/${escapeHtml(cfg.bot_username)}" target="_blank" rel="noopener">@${escapeHtml(cfg.bot_username)}</a>`);
+  }
+  if (cfg.token_configured) {
+    lines.push("Токен сохранён (оставьте поле пустым, чтобы не менять).");
+  }
+  if (cfg.seller_telegram_id) {
+    lines.push(`Ваш Telegram ID (из входа): <code>${escapeHtml(cfg.seller_telegram_id)}</code> — добавляется в список автоматически.`);
+  }
+  if (cfg.webhook_url) {
+    lines.push(`Webhook (для справки): <code>${escapeHtml(cfg.webhook_url)}</code>`);
+  }
+  if (cfg.webhook_register_error) {
+    lines.push(`<span class="pill danger">Webhook: ${escapeHtml(cfg.webhook_register_error)}</span>`);
+  } else if (cfg.bot_configured) {
+    lines.push('<span class="pill success">Бот подключён — напишите ему /help</span>');
+  } else if (cfg.token_configured) {
+    lines.push('<span class="pill warning">Сохраните снова, чтобы зарегистрировать webhook</span>');
+  }
+  lines.push("Команды в Telegram: <code>/client</code>, <code>/link</code>, <code>/contracts</code> + телефон или имя.");
+  hint.innerHTML = lines.join("<br>") || "";
+}
+
+function renderClientReminderSettingsPanel() {
+  const panel = $("clientReminderSettingsPanel");
+  const form = $("clientReminderSettingsForm");
+  if (!panel) return;
+  const show = isSellerUser() && platformReady();
+  panel.classList.toggle("hidden", !show);
+  if (!show || !form) return;
+  const cfg = state.clientReminderSettings;
+  if (!cfg) return;
+  const enabled = form.querySelector('[name="enabled"]');
+  const days = form.querySelector('[name="days_before"]');
+  const overdue = form.querySelector('[name="send_overdue"]');
+  const chSms = form.querySelector('[name="channel_sms"]');
+  const chTg = form.querySelector('[name="channel_telegram"]');
+  const chWa = form.querySelector('[name="channel_whatsapp"]');
+  if (enabled) enabled.checked = Boolean(cfg.enabled);
+  if (days) days.value = String(cfg.days_before ?? 3);
+  if (overdue) overdue.checked = Boolean(cfg.send_overdue);
+  const channels = Array.isArray(cfg.channels) ? cfg.channels : [];
+  if (chSms) chSms.checked = channels.includes("sms");
+  if (chTg) chTg.checked = channels.includes("telegram");
+  if (chWa) chWa.checked = channels.includes("whatsapp");
+  const hint = $("clientReminderSettingsHint");
+  if (!hint) return;
+  const lines = [];
+  if (cfg.sms_configured) {
+    lines.push(`SMS на сервере: <span class="pill success">${escapeHtml(cfg.sms_provider || "ok")}</span>`);
+  } else {
+    lines.push('<span class="pill warning">SMS: задайте SMS_PROVIDER на сервере (smsc / smsru)</span>');
+  }
+  if (cfg.telegram_bot_ready) {
+    lines.push("Telegram: бот магазина подключён — клиенту нужен Telegram ID (вход через Telegram).");
+  } else {
+    lines.push('<span class="pill warning">Telegram: подключите бота в настройках выше</span>');
+  }
+  lines.push("WhatsApp: открывается готовая ссылка с текстом (авто-отправка через API WhatsApp Business не используется).");
+  if (cfg.enabled) {
+    lines.push(`<span class="pill success">Авто-напоминания: за ${cfg.days_before} дн. до платежа</span>`);
+  }
+  hint.innerHTML = lines.join("<br>");
+}
+
+async function sendClientReminder(scheduleId, channels) {
+  const body = { schedule_id: scheduleId };
+  if (channels?.length) body.channels = channels;
+  return api("/api/notifications/remind", { method: "POST", body: JSON.stringify(body) });
+}
+
+function reminderChannelsFromSettings() {
+  const cfg = state.clientReminderSettings;
+  if (cfg && Array.isArray(cfg.channels) && cfg.channels.length) return cfg.channels;
+  return ["sms", "telegram"];
 }
 
 function dashboardMonthOptions() {
@@ -3292,31 +4035,29 @@ async function renderPublicInstallmentView(token) {
       hintEl.textContent = data.register_hint || "";
       hintEl.classList.toggle("hidden", !data.register_hint);
     }
-    const summary = data.summary || {};
-    $("publicViewSummary").innerHTML = `
-      <div class="public-stat"><span class="public-stat-label">Договоров</span><strong>${summary.contracts_count || 0}</strong></div>
-      <div class="public-stat"><span class="public-stat-label">Оплачено</span><strong>${money(summary.total_paid)}</strong></div>
-      <div class="public-stat"><span class="public-stat-label">Остаток</span><strong>${money(summary.total_remaining)}</strong></div>
-    `;
+    const apiSummary = data.summary || {};
     const contracts = data.contracts || [];
-    $("publicViewContracts").innerHTML = contracts.length
+    const portalSummary = computeBuyerPortalSummary(contracts);
+    $("publicViewSummary").innerHTML = renderBuyerPortalSummaryHTML({
+      ...portalSummary,
+      contractsCount: apiSummary.contracts_count ?? portalSummary.contractsCount,
+      totalPaid: apiSummary.total_paid ?? portalSummary.totalPaid,
+      totalRemaining: apiSummary.total_remaining ?? portalSummary.totalRemaining,
+    }).replace('<h2 class="buyer-section-title">Ваши рассрочки</h2>', "");
+    const publicAlerts = renderBuyerOverdueAlertsHTML(
+      contracts.map((row) => ({ ...row, merchant: data.merchant, yookassa_enabled: false })),
+    );
+    const contractsHtml = contracts.length
       ? contracts
-          .map(({ contract, product, schedule }) => {
-            const next = (schedule || []).find((item) => item.status !== "paid");
-            const nextDue = next ? next.total_amount + next.penalty_amount - next.paid_amount : 0;
-            return `
-            <article class="public-contract-card">
-              <div class="public-contract-head">
-                <strong>${escapeHtml(contract.number)}</strong>
-                ${pill(contract.status)}
-              </div>
-              <p class="public-contract-product">${escapeHtml(product?.name || "—")}</p>
-              <p class="muted">${renderContractFinanceLines(contract, product, { compact: true })}</p>
-              <p class="muted">След. платёж: ${next ? `<b>${escapeHtml(next.due_date)}</b> · ${money(nextDue)}` : "нет"}</p>
-            </article>`;
-          })
+          .map((row) =>
+            renderBuyerContractCardHTML(
+              { ...row, merchant: data.merchant, yookassa_enabled: false },
+              { allowPay: false },
+            ),
+          )
           .join("")
       : '<div class="empty">Нет договоров у этого продавца.</div>';
+    $("publicViewContracts").innerHTML = (publicAlerts ? `<div class="buyer-portal-alerts">${publicAlerts}</div>` : "") + contractsHtml;
   } catch (error) {
     $("publicViewContracts").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
   } finally {
@@ -3364,11 +4105,58 @@ function userDeleteBlockReason(user) {
   return "";
 }
 
+function platformUsersSearchHaystack(user) {
+  return [
+    user.email,
+    user.pending_email,
+    user.first_name,
+    user.last_name,
+    user.role,
+    user.id,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+
+function filterPlatformUsersForAccounts(users, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return users;
+  return users.filter((user) => platformUsersSearchHaystack(user).includes(q));
+}
+
 function renderAccounts() {
   const wrap = $("accountsTable");
+  const hint = $("accountsListHint");
   if (!wrap) return;
   const selfId = state.user?.id;
-  const rows = (state.platformUsers || []).map(
+  const allUsers = state.platformUsers || [];
+  const searchQuery = ($("accountsSearch")?.value || "").trim();
+  const filtered = filterPlatformUsersForAccounts(allUsers, searchQuery);
+  const searching = searchQuery.length > 0;
+  const visibleUsers = searching
+    ? filtered.slice(0, PLATFORM_ACCOUNTS_SEARCH_MAX)
+    : filtered.slice(0, PLATFORM_ACCOUNTS_VISIBLE);
+  if (hint) {
+    if (!allUsers.length) {
+      hint.textContent = "";
+    } else if (searching) {
+      const more = filtered.length - visibleUsers.length;
+      hint.textContent =
+        filtered.length === 0
+          ? "Никого не найдено. Измените запрос."
+          : more > 0
+            ? `Найдено: ${filtered.length}. Показаны первые ${visibleUsers.length}.`
+            : `Найдено: ${filtered.length}.`;
+    } else {
+      const hidden = Math.max(0, allUsers.length - PLATFORM_ACCOUNTS_VISIBLE);
+      hint.textContent =
+        hidden > 0
+          ? `Показаны ${visibleUsers.length} из ${allUsers.length}. Остальных найдите через поиск выше.`
+          : `Всего: ${allUsers.length}.`;
+    }
+  }
+  const rows = visibleUsers.map(
     (user) => {
       const block = userDeleteBlockReason(user);
       const isSelf = user.id === selfId;
@@ -3378,8 +4166,8 @@ function renderAccounts() {
       return `
     <div class="item" data-account-id="${user.id}">
       <strong>${escapeHtml(user.first_name || "")} ${escapeHtml(user.last_name || "")}</strong>
-      <div class="muted">${escapeHtml(user.email || "-")} · ${roleLabel(user.role)}</div>
-      <div>${user.email_verified ? '<span class="pill success">email ok</span>' : '<span class="pill warning">email не подтверждён</span>'} ${statusPill}</div>
+      <div class="muted">${escapeHtml(user.email || user.pending_email || "—")} · ${roleLabel(user.role)}</div>
+      <div>${user.email_verified ? '<span class="pill success">email подтверждён</span>' : '<span class="pill warning">email не подтверждён</span>'} ${statusPill}</div>
       ${block ? `<p class="muted account-delete-hint">Удаление: ${escapeHtml(block)}</p>` : ""}
       <div class="item-actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
         <select data-account-role="${user.id}" class="secondary" ${user.deactivated ? "disabled" : ""}>
@@ -3397,6 +4185,13 @@ function renderAccounts() {
           isSelf ? "Нельзя удалить себя здесь" : block ? `Нельзя удалить: ${escapeHtml(block)}` : "Удалить аккаунт навсегда"
         }">Удалить</button>
       </div>
+      <div class="item-actions account-email-row" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+        <label style="flex:1;min-width:220px;margin:0">
+          <span class="muted" style="font-size:12px">Email (вручную)</span>
+          <input type="email" data-account-email="${user.id}" value="${escapeHtml(user.email || "")}" placeholder="новый@email.com" autocomplete="off" />
+        </label>
+        <button type="button" class="primary" data-account-save-email="${user.id}">Сохранить email</button>
+      </div>
       <div class="item-actions account-password-row" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
         <label style="flex:1;min-width:180px;margin:0">
           <span class="muted" style="font-size:12px">Новый пароль</span>
@@ -3412,7 +4207,11 @@ function renderAccounts() {
     },
   );
   wrap.className = rows.length ? "list" : "list empty";
-  wrap.innerHTML = rows.length ? rows.join("") : "Пользователей пока нет.";
+  wrap.innerHTML = rows.length
+    ? rows.join("")
+    : searching
+      ? "Никого не найдено. Попробуйте другой email, имя или id."
+      : "Нет пользователей платформы (карточки client-*@local сюда не входят).";
   wrap.querySelectorAll("[data-account-save]").forEach((button) => {
     button.addEventListener("click", async () => {
       const id = button.dataset.accountSave;
@@ -3426,6 +4225,35 @@ function renderAccounts() {
         await refreshAdminData();
       } catch (error) {
         showToast(error.message, "danger");
+      }
+    });
+  });
+  wrap.querySelectorAll("[data-account-save-email]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.accountSaveEmail;
+      const input = wrap.querySelector(`[data-account-email="${id}"]`);
+      const email = String(input?.value || "").trim();
+      if (!email) {
+        showToast("Укажите email", "warning");
+        return;
+      }
+      const account = (state.platformUsers || []).find((entry) => entry.id === id);
+      const label = account?.email || id;
+      if (!window.confirm(`Сменить email для ${label} на ${email}? Почта будет сразу помечена как подтверждённая.`)) {
+        return;
+      }
+      try {
+        beginLoading("Сохранение email…");
+        await api(`/api/users/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ email }),
+        });
+        showToast("Email обновлён", "success");
+        await refreshAdminData();
+      } catch (error) {
+        showToast(translateApiError(error.message), "danger");
+      } finally {
+        endLoading();
       }
     });
   });
@@ -3521,6 +4349,17 @@ async function adminDeleteAccount(userId) {
   } finally {
     endLoading();
   }
+}
+
+function bindAccountsSearch() {
+  const input = $("accountsSearch");
+  if (!input || input.dataset.bound === "1") return;
+  input.dataset.bound = "1";
+  let timer;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => renderAccounts(), 200);
+  });
 }
 
 function bindCreateAccountForm() {
@@ -3710,12 +4549,13 @@ function renderMerchants() {
     .map((item) => `<option value="${item.id}">${item.name}</option>`)
     .join("");
   $("merchantForm")?.classList.toggle("hidden", Boolean(merchant));
+  const canEditStore = canTeam("settings");
   $("merchantList").innerHTML = merchant
     ? `
           <div class="item">
             <div class="item-row">
               <strong>${merchant.name}</strong>
-              <button data-edit-merchant="${merchant.id}" class="secondary">Редактировать</button>
+              ${canEditStore ? `<button data-edit-merchant="${merchant.id}" class="secondary">Редактировать</button>` : ""}
               ${pill(merchant.active ? "active" : "disabled")}
             </div>
             <span class="muted">${merchant.email || "email не указан"} · ${merchant.phone || "телефон не указан"}</span>
@@ -3723,6 +4563,88 @@ function renderMerchants() {
         `
     : `<div class="empty">Магазин создаётся автоматически при регистрации.</div>`;
   bindEditButtons();
+  renderMerchantTeamPanel();
+}
+
+async function loadMerchantTeam() {
+  const merchant = state.merchants[0];
+  if (!merchant?.id) return [];
+  return api(`/api/merchants/${merchant.id}/members`);
+}
+
+function renderMerchantTeamPanel() {
+  const panel = $("merchantTeamPanel");
+  if (!panel) return;
+  const show = isSellerUser() && platformReady() && state.merchants[0];
+  panel.classList.toggle("hidden", !show);
+  if (!show) return;
+  const access = state.teamAccess || {};
+  const badge = $("merchantTeamRoleBadge");
+  if (badge) {
+    badge.textContent = access.role_label || "—";
+    badge.className = `pill ${access.is_owner ? "success" : "neutral"}`;
+  }
+  $("merchantTeamInviteForm")?.classList.toggle("hidden", !access.can_invite);
+  loadMerchantTeam()
+    .then((members) => {
+      state.merchantTeam = members;
+      const list = $("merchantTeamList");
+      if (!list) return;
+      list.innerHTML =
+        (members || [])
+          .map((m) => {
+            const isOwner = m.id === "owner";
+            const roleSelect =
+              access.can_invite && !isOwner
+                ? `<select data-member-role="${m.id}" class="secondary">
+                    <option value="viewer" ${m.role === "viewer" ? "selected" : ""}>Только просмотр</option>
+                    <option value="cashier" ${m.role === "cashier" ? "selected" : ""}>Кассир</option>
+                    <option value="full" ${m.role === "full" ? "selected" : ""}>Полный доступ</option>
+                  </select>`
+                : `<span class="muted">${escapeHtml(m.role_label || m.role)}</span>`;
+            const removeBtn =
+              access.can_invite && !isOwner
+                ? `<button type="button" class="secondary" data-remove-member="${m.id}">Удалить</button>`
+                : "";
+            return `<div class="item">
+              <div class="item-row">
+                <strong>${escapeHtml(m.email || m.name || "—")}</strong>
+                ${pill(m.status === "active" ? "success" : "pending")}
+              </div>
+              <div class="item-row">${roleSelect}${removeBtn}</div>
+            </div>`;
+          })
+          .join("") || '<div class="empty">Пока только владелец.</div>';
+      list.querySelectorAll("[data-member-role]").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          const merchant = state.merchants[0];
+          try {
+            await api(`/api/merchants/${merchant.id}/members/${sel.dataset.memberRole}`, {
+              method: "PATCH",
+              body: JSON.stringify({ role: sel.value }),
+            });
+            showToast("Роль обновлена", "success");
+            renderMerchantTeamPanel();
+          } catch (error) {
+            showToast(error.message, "danger");
+          }
+        });
+      });
+      list.querySelectorAll("[data-remove-member]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("Удалить сотрудника из команды?")) return;
+          const merchant = state.merchants[0];
+          try {
+            await api(`/api/merchants/${merchant.id}/members/${btn.dataset.removeMember}`, { method: "DELETE" });
+            showToast("Удалено", "success");
+            renderMerchantTeamPanel();
+          } catch (error) {
+            showToast(error.message, "danger");
+          }
+        });
+      });
+    })
+    .catch(() => {});
 }
 
 function investorById(id) {
@@ -4410,9 +5332,19 @@ function previewContractTermsLocal() {
   if (interestRate < 0) {
     return { ok: false, error: "Наценка не может быть отрицательной." };
   }
-  const principal = src.price - downPayment;
-  const commission = Math.round((principal * interestRate) / 100);
-  const total = principal + commission;
+  const cost = src.product ? contractCostPrice(src.product) : 0;
+  let principal;
+  let commission;
+  let total;
+  if (cost > 0 && src.price > cost) {
+    total = src.price - downPayment;
+    principal = Math.max(0, cost - downPayment);
+    commission = Math.max(0, total - principal);
+  } else {
+    principal = src.price - downPayment;
+    commission = Math.round((principal * interestRate) / 100);
+    total = principal + commission;
+  }
   const monthly = Math.round(total / termMonths);
   return {
     ok: true,
@@ -4929,6 +5861,16 @@ function renderNotificationItems(container, items, emptyText) {
             ${clientName ? `<p>${escapeHtml(clientName)}</p>` : ""}
             <div>${escapeHtml(notification.message)}</div>
             <span class="muted">К оплате: ${money(notification.amount_due)} · ${notification.due_date}</span>
+            ${
+              canTeam("remind")
+                ? `<div class="notification-actions">
+              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="sms">SMS</button>
+              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="telegram">Telegram</button>
+              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="whatsapp">WhatsApp</button>
+              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="all">Все каналы</button>
+            </div>`
+                : ""
+            }
             <button type="button" class="secondary linkish" data-open-contract="${notification.contract_id}">Открыть договор</button>
           </div>
         `;
@@ -4940,6 +5882,24 @@ function renderNotificationItems(container, items, emptyText) {
       localStorage.setItem("installment_contract", state.selectedContractId);
       navigate("contracts");
       loadContractDetail().catch((error) => showToast(error.message, "danger"));
+    });
+  });
+  container.querySelectorAll("[data-remind-schedule]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const scheduleId = button.dataset.remindSchedule;
+      const ch = button.dataset.remindChannel;
+      const channels = ch === "all" ? reminderChannelsFromSettings() : [ch];
+      button.disabled = true;
+      try {
+        const res = await sendClientReminder(scheduleId, channels);
+        const lines = (res.results || []).map((row) => `${row.channel}: ${row.status}${row.error ? ` (${row.error})` : ""}`);
+        if (res.whatsapp_url) window.open(res.whatsapp_url, "_blank", "noopener,noreferrer");
+        showToast(lines.join(" · ") || "Отправлено", "success");
+      } catch (error) {
+        showToast(translateApiError(error.message), "danger");
+      } finally {
+        button.disabled = false;
+      }
     });
   });
 }
@@ -4997,58 +5957,21 @@ function renderClientPortal() {
       : "";
     reviewsEl.classList.toggle("hidden", !reviewBlocks);
   }
+  const summary = computeBuyerPortalSummary(contracts);
+  const alertsHtml = renderBuyerOverdueAlertsHTML(contracts);
+  const summaryEl = $("clientPortalSummary");
+  if (summaryEl) {
+    summaryEl.innerHTML = contracts.length ? renderBuyerPortalSummaryHTML(summary) : "";
+    summaryEl.classList.toggle("hidden", !contracts.length);
+  }
+  const alertsEl = $("clientPortalAlerts");
+  if (alertsEl) {
+    alertsEl.innerHTML = alertsHtml;
+    alertsEl.classList.toggle("hidden", !alertsHtml);
+  }
   $("clientPortalPanel").innerHTML = contracts.length
-    ? contracts
-        .map(({ contract, product, merchant, schedule, yookassa_enabled: yookassaEnabled }) => {
-          const yookassa = Boolean(yookassaEnabled);
-          const next = schedule.find((item) => item.status !== "paid");
-          const nextDue = next ? next.total_amount + next.penalty_amount - next.paid_amount : 0;
-          return `
-          <article class="buyer-contract-card">
-            <div class="buyer-contract-head">
-              <div>
-                <strong>${escapeHtml(contract.number)}</strong>
-                <p class="buyer-contract-product">${escapeHtml(product?.name || "Товар")}</p>
-                <p class="muted">${escapeHtml(merchant?.name || "Продавец")}</p>
-              </div>
-              ${pill(contract.status)}
-            </div>
-            <div class="buyer-contract-stats">
-              <div><span class="muted">Остаток</span><strong>${money(contract.remaining_amount)} ${contract.currency}</strong></div>
-              <div><span class="muted">Платёж</span><strong>${money(contract.monthly_payment)}</strong></div>
-              <div><span class="muted">До</span><strong>${escapeHtml(contract.end_date || "—")}</strong></div>
-            </div>
-            <p class="buyer-next-payment">${next ? `Ближайший платёж: <b>${escapeHtml(next.due_date)}</b> · ${money(nextDue)}` : "Ближайший платёж: нет"}</p>
-            ${next && yookassa ? `<button type="button" class="primary" data-pay-installment="${contract.id}:${next.id}">Оплатить ${money(nextDue)}</button>` : ""}
-            ${next && !yookassa ? `<p class="muted">Онлайн-оплата у этого продавца пока недоступна.</p>` : ""}
-            <details class="buyer-schedule-details">
-              <summary>График платежей</summary>
-              <div class="table-wrap">
-                ${table(
-                  ["№", "Дата", "Сумма", "Оплачено", "Статус", ""],
-                  schedule.map((item) => {
-                    const due = item.total_amount + item.penalty_amount - item.paid_amount;
-                    const payBtn =
-                      item.status !== "paid" && yookassa && due > 0
-                        ? `<button type="button" class="secondary" data-pay-installment="${contract.id}:${item.id}">Оплатить</button>`
-                        : "";
-                    return [
-                      item.installment_number,
-                      item.due_date,
-                      money(item.total_amount + item.penalty_amount),
-                      money(item.paid_amount),
-                      pill(item.status),
-                      payBtn,
-                    ];
-                  }),
-                  "График пуст.",
-                )}
-              </div>
-            </details>
-          </article>`;
-        })
-        .join("")
-    : `<div class="empty">Пока нет активных рассрочек. Если продавец прислал ссылку — откройте её или дождитесь оформления договора.</div>`;
+    ? contracts.map((row) => renderBuyerContractCardHTML(row)).join("")
+    : `<div class="empty">Пока нет рассрочек. Если продавец прислал ссылку — откройте её или дождитесь оформления договора.</div>`;
   initStarRatingPickers($("clientPortalPanel"));
   initStarRatingPickers(reviewsEl);
   document.querySelectorAll(".seller-review-form").forEach((form) => {
@@ -5103,7 +6026,12 @@ async function loadContractDetail() {
     renderContractDetail();
     return;
   }
-  state.contractDetail = await api(`/api/contracts/${state.selectedContractId}/detail`);
+  const [detail, audit] = await Promise.all([
+    api(`/api/contracts/${state.selectedContractId}/detail`),
+    api(`/api/contracts/${state.selectedContractId}/audit`).catch(() => []),
+  ]);
+  state.contractDetail = detail;
+  state.contractAudit = Array.isArray(audit) ? audit : [];
   renderContractDetail();
 }
 
@@ -5118,6 +6046,8 @@ function renderContractDetail() {
     return;
   }
   const { contract, client, product, merchant, investor, investors, payments, schedule, guarantor } = state.contractDetail;
+  const auditRows = state.contractAudit || [];
+  const canEditContract = canTeam("contract_write");
   const scheduleItems = schedule || [];
   const schedulePaid = scheduleItems.filter((item) => item.status === "paid").length;
   const investorRows = (investors?.length ? investors : contract.investor_allocations || []).map((row) => {
@@ -5135,7 +6065,7 @@ function renderContractDetail() {
   panel.innerHTML = `
     <div class="grid two contract-detail-grid">
       <div class="item">
-        <div class="item-row"><strong>Клиент</strong><button type="button" data-edit-client="${client?.id}" class="secondary">Редактировать</button></div>
+        <div class="item-row"><strong>Клиент</strong>${canTeam("client_write") ? `<button type="button" data-edit-client="${client?.id}" class="secondary">Редактировать</button>` : ""}</div>
         <p>${client?.first_name || ""} ${client?.last_name || ""}</p>
         <p>Телефоны: ${(client?.phones?.length ? client.phones : client?.phone ? [client.phone] : []).join(", ") || "-"}</p>
         <p>Паспорт: ${client?.passport || "-"}</p>
@@ -5146,7 +6076,7 @@ function renderContractDetail() {
         </div>
       </div>
       <div class="item">
-        <div class="item-row"><strong>Товар</strong><button type="button" data-edit-product="${product?.id}" class="secondary">Редактировать</button></div>
+        <div class="item-row"><strong>Товар</strong>${canTeam("product_write") ? `<button type="button" data-edit-product="${product?.id}" class="secondary">Редактировать</button>` : ""}</div>
         <p>${product?.name || "-"}</p>
         ${
           contractCostPrice(product) > 0
@@ -5157,7 +6087,7 @@ function renderContractDetail() {
         <p>Наценки по срокам: ${(product?.installment_terms || []).map((term) => `${term.months} мес. ${term.markup_percent}%`).join(", ") || "-"}</p>
       </div>
       <div class="item">
-        <div class="item-row"><strong>Продавец</strong><button type="button" data-edit-merchant="${merchant?.id}" class="secondary">Редактировать</button></div>
+        <div class="item-row"><strong>Продавец</strong>${canTeam("settings") ? `<button type="button" data-edit-merchant="${merchant?.id}" class="secondary">Редактировать</button>` : ""}</div>
         <p>${merchant?.name || "-"}</p>
         <p>${merchant?.phone || ""} ${merchant?.email || ""}</p>
       </div>
@@ -5176,7 +6106,7 @@ function renderContractDetail() {
           <strong>Поручитель</strong>
           <span class="muted">${guarantorName || "не указан"}</span>
         </summary>
-        <form id="guarantorEditForm" class="form guarantor-edit-form">
+        ${canEditContract ? `<form id="guarantorEditForm" class="form guarantor-edit-form">` : `<div class="guarantor-readonly muted">`}
           <div class="grid two">
             <label>Имя<input name="first_name" value="${escapeHtml(guarantor?.first_name || "")}" /></label>
             <label>Фамилия<input name="last_name" value="${escapeHtml(guarantor?.last_name || "")}" /></label>
@@ -5190,9 +6120,26 @@ function renderContractDetail() {
             <label>Дата выдачи<input name="passport_issue_date" value="${escapeHtml(guarantor?.passport_issue_date || "")}" /></label>
             <label class="grid-span-2">Прописка<textarea name="registration_address" rows="2">${escapeHtml(guarantor?.registration_address || "")}</textarea></label>
           </div>
-          <button type="submit">Сохранить поручителя</button>
-        </form>
+          ${canEditContract ? `<button type="submit">Сохранить поручителя</button>` : ""}
+        ${canEditContract ? `</form>` : `</div>`}
       </details>
+    </div>
+    <div class="item">
+      <strong>Журнал изменений</strong>
+      <div class="list section-gap">
+        ${
+          auditRows.length
+            ? auditRows
+                .map((row) => {
+                  const who = row.user_name || row.user_email || row.user_id || "—";
+                  const when = row.created_at ? formatDateTime(row.created_at) : "";
+                  const action = AUDIT_ACTION_LABELS[row.action] || row.action;
+                  return `<div class="item"><div class="item-row"><strong>${escapeHtml(action)}</strong><span class="muted">${escapeHtml(when)}</span></div><p>${escapeHtml(row.message || "")}</p><span class="muted">${escapeHtml(who)}</span></div>`;
+                })
+                .join("")
+            : '<div class="empty">Пока нет записей (создание договора, платежи и правки появятся здесь).</div>'
+        }
+      </div>
     </div>
     <div class="item">
       <div class="item-row">
@@ -5258,6 +6205,17 @@ function renderContractDetail() {
       `<label>Телефон ${phones.length + 1}<input data-guarantor-phone type="tel" placeholder="+7..." /></label>`,
     );
   });
+  if (!canEditContract) {
+    renderGuarantorEditPhoneInputs(gPhones);
+    bindEditButtons();
+    initStarRatingPickers(panel);
+    $("clientReviewForm")?.addEventListener("submit", submitClientReview);
+    $("printContractBtn")?.addEventListener("click", printContractDetail);
+    document.querySelector("[data-load-messages]")?.addEventListener("click", () => {
+      loadContractMessages(contract.id, true).catch((error) => showToast(error.message, "danger"));
+    });
+    return;
+  }
   $("guarantorEditForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = formData(event.target);
@@ -6001,6 +6959,70 @@ function bindForms() {
       event.target.querySelector('[name="secret_key"]').value = "";
       renderYooKassaSettingsPanel();
       showToast("Настройки ЮKassa сохранены", "success");
+    } catch (error) {
+      showToast(`Ошибка: ${error.message}`, "danger");
+    }
+  });
+
+  $("merchantTeamInviteForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const merchant = state.merchants[0];
+    if (!merchant?.id) return;
+    try {
+      const data = formData(event.target);
+      await api(`/api/merchants/${merchant.id}/members`, {
+        method: "POST",
+        body: JSON.stringify({ email: (data.email || "").trim(), role: data.role }),
+      });
+      event.target.reset();
+      showToast("Сотрудник приглашён", "success");
+      renderMerchantTeamPanel();
+    } catch (error) {
+      showToast(`Ошибка: ${error.message}`, "danger");
+    }
+  });
+
+  $("clientReminderSettingsForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const data = formData(event.target);
+      const channels = [];
+      if (data.channel_sms) channels.push("sms");
+      if (data.channel_telegram) channels.push("telegram");
+      if (data.channel_whatsapp) channels.push("whatsapp");
+      state.clientReminderSettings = await api("/api/settings/client-reminders", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: Boolean(data.enabled),
+          days_before: Number(data.days_before) || 0,
+          channels,
+          send_overdue: Boolean(data.send_overdue),
+        }),
+      });
+      renderClientReminderSettingsPanel();
+      showToast("Настройки напоминаний сохранены", "success");
+    } catch (error) {
+      showToast(`Ошибка: ${error.message}`, "danger");
+    }
+  });
+
+  $("telegramSettingsForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const data = formData(event.target);
+      const body = {
+        allowed_user_ids: (data.allowed_user_ids || "").trim(),
+        register_webhook: Boolean(data.register_webhook),
+      };
+      const token = (data.bot_token || "").trim();
+      if (token) body.bot_token = token;
+      state.telegramSettings = await api("/api/settings/telegram", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      event.target.querySelector('[name="bot_token"]').value = "";
+      renderTelegramSettingsPanel();
+      showToast("Настройки Telegram-бота сохранены", "success");
     } catch (error) {
       showToast(`Ошибка: ${error.message}`, "danger");
     }
@@ -7098,6 +8120,8 @@ bindFilePickers();
 bindForms();
 setDefaultCreditLimitInputs();
 bindCreateAccountForm();
+bindAccountsSearch();
+bindSupportReportsFilter();
 bindTrialNotifications();
 $("dismissOnboardingBtn")?.addEventListener("click", () => {
   localStorage.setItem(ONBOARDING_DISMISS_KEY, "1");

@@ -156,10 +156,12 @@ func csrfExemptPath(path string) bool {
 	case path == "/api/auth/login",
 		path == "/api/auth/register",
 		path == "/api/auth/register-client",
+		path == "/api/auth/logout",
 		path == "/api/auth/refresh",
 		path == "/api/auth/csrf",
 		path == "/api/auth/mfa/verify",
 		path == "/api/yookassa/webhook",
+		strings.HasPrefix(path, "/api/telegram/webhook/"),
 		strings.HasPrefix(path, "/api/public/"),
 		strings.HasPrefix(path, "/api/auth/oauth/"):
 		return true

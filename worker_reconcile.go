@@ -18,6 +18,8 @@ func (a *App) startBackgroundWorkers(ctx context.Context) {
 		go a.appStateSnapshotWorker(ctx, snapshotInterval())
 		log.Printf("background worker: app_state snapshots every %s", snapshotInterval())
 	}
+	go a.clientReminderWorker(ctx, clientReminderWorkerInterval())
+	log.Printf("background worker: client reminders every %s (run hour %d local)", clientReminderWorkerInterval(), clientReminderRunHour())
 }
 
 func (a *App) appStateSnapshotWorker(ctx context.Context, interval time.Duration) {
@@ -66,6 +68,29 @@ func (a *App) reconcileWorker(ctx context.Context, interval time.Duration) {
 			return
 		case <-ticker.C:
 			a.runBackgroundReconcile()
+		}
+	}
+}
+
+func (a *App) clientReminderWorker(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var lastRunDate string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			now := time.Now()
+			if now.Hour() != clientReminderRunHour() {
+				continue
+			}
+			today := now.Format("2006-01-02")
+			if lastRunDate == today {
+				continue
+			}
+			lastRunDate = today
+			a.runClientReminders()
 		}
 	}
 }

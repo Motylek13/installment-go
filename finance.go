@@ -104,6 +104,10 @@ func (a *App) handleFinanceCash(w http.ResponseWriter, r *http.Request, parts []
 		}
 		a.store.mu.Lock()
 		defer a.store.mu.Unlock()
+		merchant := a.store.merchantForSellerAccessLocked(user)
+		if merchant == nil || !a.store.requireMerchantPermLocked(w, user, merchant.ID, PermFinance) {
+			return
+		}
 		entry := a.store.addCashEntryLocked(user, req.Kind, req.Amount, req.Description)
 		if err := a.store.saveLocked(); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -122,6 +126,10 @@ func (a *App) handleFinanceCash(w http.ResponseWriter, r *http.Request, parts []
 		}
 		a.store.mu.Lock()
 		defer a.store.mu.Unlock()
+		merchant := a.store.merchantForSellerAccessLocked(user)
+		if merchant == nil || !a.store.requireMerchantPermLocked(w, user, merchant.ID, PermFinance) {
+			return
+		}
 		settings := a.store.cashSettingsLocked(user.ID)
 		settings.OpeningBalance = req.OpeningBalance
 		settings.UpdatedAt = time.Now().UTC()
@@ -170,6 +178,10 @@ func (a *App) handleFinanceCards(w http.ResponseWriter, r *http.Request, parts [
 		}
 		a.store.mu.Lock()
 		defer a.store.mu.Unlock()
+		merchant := a.store.merchantForSellerAccessLocked(user)
+		if merchant == nil || !a.store.requireMerchantPermLocked(w, user, merchant.ID, PermFinance) {
+			return
+		}
 		entry := a.store.addCardEntryLocked(user, req.Date, req.Income, req.Expense, req.CardLabel, req.Transfers, req.Notes)
 		if err := a.store.saveLocked(); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())

@@ -42,7 +42,7 @@ func (a *App) sellerMerchantLocked(user *User) *Merchant {
 	if user == nil {
 		return nil
 	}
-	return a.store.merchantForUserLocked(user.ID)
+	return a.store.merchantForSellerAccessLocked(user)
 }
 
 func (a *App) yookassaSettingsPayload(merchant *Merchant) map[string]any {
@@ -66,11 +66,7 @@ func (a *App) yookassaSettingsPayload(merchant *Merchant) map[string]any {
 	return payload
 }
 
-func (a *App) handleSettings(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
-	if len(parts) != 3 || parts[2] != "yookassa" {
-		writeError(w, http.StatusNotFound, "not found")
-		return
-	}
+func (a *App) handleSettingsYookassa(w http.ResponseWriter, r *http.Request, user *User) {
 	if user.Role != "seller" {
 		writeError(w, http.StatusForbidden, "только для продавцов")
 		return
@@ -99,6 +95,9 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request, parts []str
 		merchant := a.sellerMerchantLocked(user)
 		if merchant == nil {
 			writeError(w, http.StatusNotFound, "магазин не найден")
+			return
+		}
+		if !a.store.requireMerchantPermLocked(w, user, merchant.ID, PermSettings) {
 			return
 		}
 		if req.InstallmentsEnabled != nil {

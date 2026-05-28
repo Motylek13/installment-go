@@ -1,0 +1,25 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: default
+    webhook_configs:
+      - url: "http://127.0.0.1:1/disabled"
+        send_resolved: false
+
+  - name: telegram
+    telegram_configs:
+      - bot_token: "${TELEGRAM_BOT_TOKEN}"
+        chat_id: ${BACKUP_ALERT_CHAT_ID}
+        parse_mode: HTML
+        message: '{{ template "telegram.default.message" . }}'
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl

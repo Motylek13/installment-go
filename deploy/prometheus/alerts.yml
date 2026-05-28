@@ -1,0 +1,56 @@
+# Пример правил Prometheus для installment-go.
+# Подключите в prometheus.yml: rule_files: ['alerts.yml']
+
+groups:
+  - name: installment_http
+    rules:
+      - alert: InstallmentHighErrorRate
+        expr: |
+          sum(rate(installment_http_requests_total{status=~"5.."}[5m]))
+          /
+          sum(rate(installment_http_requests_total[5m]))
+          > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Installment: доля 5xx > 5%"
+          description: "Проверьте логи app и Postgres/Redis."
+
+      - alert: InstallmentHighLatencyP99
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(installment_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Installment: p99 latency > 3s"
+
+  - name: installment_webhooks
+    rules:
+      - alert: YooKassaWebhookErrors
+        expr: increase(installment_webhook_errors_total{provider="yookassa"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ЮKassa webhook: ошибки за 15 мин"
+          description: "Смотрите reason в метрике installment_webhook_errors_total."
+
+      - alert: TelegramWebhookErrors
+        expr: increase(installment_webhook_errors_total{provider="telegram"}[15m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram bot webhook: много ошибок"
+
+      - alert: WebhookErrorSpike
+        expr: sum(increase(installment_webhook_errors_total[5m])) > 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Webhook: всплеск ошибок (ЮKassa + Telegram)"

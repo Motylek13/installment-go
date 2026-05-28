@@ -1,10 +1,15 @@
 .env
+.env.auth
 data/
 backups/
+deploy/prometheus/metrics_token
+deploy/prometheus/alertmanager.generated.yml
 *.tmp
 bin/
+installment-go
 .DS_Store
 node_modules/
 .idea/
+.claude/
 package-lock.json
 contracts-mobile-check.png

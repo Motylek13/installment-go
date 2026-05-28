@@ -17,6 +17,9 @@ func (a *App) handleHealthRoutes(w http.ResponseWriter, r *http.Request) bool {
 	case "/health/ready":
 		a.handleHealthReady(w, r)
 		return true
+	case "/metrics":
+		a.handleMetrics(w, r)
+		return true
 	default:
 		return false
 	}

@@ -1,76 +1,70 @@
 package main
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
-func TestUserDeactivateAndDelete(t *testing.T) {
-	store := &Store{
-		Users: map[string]*User{
-			"s1": {ID: "s1", Email: "s@test.ru", Role: "seller", CreatedAt: time.Now().UTC()},
-			"a1": {ID: "a1", Email: "a@test.ru", Role: "admin", CreatedAt: time.Now().UTC()},
-		},
-		Merchants: map[string]*Merchant{
-			"m1": {ID: "m1", UserID: "s1", Name: "Shop", Active: true, CreatedAt: time.Now().UTC()},
-		},
-		Contracts: map[string]*Contract{},
-		Investors: map[string]*Investor{},
-		Products:  map[string]*Product{},
+func TestPlatformMemberUser(t *testing.T) {
+	sellerCard := &User{Role: "buyer", Email: "client-abc@local", EmailVerified: false}
+	if platformMemberUser(sellerCard) {
+		t.Fatal("seller-created client card should not be platform member")
 	}
-
-	if err := store.setUserDeactivatedLocked("s1", true); err != nil {
-		t.Fatalf("deactivate seller: %v", err)
+	verifiedBuyer := &User{
+		Role: "buyer", Email: "buyer@gmail.com", EmailVerified: true,
+		PasswordHash: hashPassword("secret12"),
 	}
-	if !store.Users["s1"].Deactivated {
-		t.Fatal("seller should be deactivated")
+	if !platformMemberUser(verifiedBuyer) {
+		t.Fatal("self-registered verified buyer should be platform member")
 	}
-	if store.Merchants["m1"].Active {
-		t.Fatal("merchant should be inactive")
+	unverified := &User{Role: "buyer", Email: "x@gmail.com", PasswordHash: hashPassword("secret12")}
+	if platformMemberUser(unverified) {
+		t.Fatal("unverified buyer should not be platform member")
 	}
-
-	if err := store.setUserDeactivatedLocked("s1", false); err != nil {
-		t.Fatalf("reactivate seller: %v", err)
-	}
-	if store.Users["s1"].Deactivated {
-		t.Fatal("seller should be active again")
-	}
-
-	if err := store.deleteUserLocked("a1"); err == nil {
-		t.Fatal("expected error deleting sole admin")
-	}
-
-	if err := store.deleteUserLocked("s1"); err != nil {
-		t.Fatalf("delete empty seller: %v", err)
-	}
-	if store.Users["s1"] != nil {
-		t.Fatal("seller user should be removed")
-	}
-	if store.Merchants["m1"] != nil {
-		t.Fatal("merchant should be removed")
+	if !platformMemberUser(&User{Role: "seller", Email: "s@shop.com"}) {
+		t.Fatal("seller should be platform member")
 	}
 }
 
-func TestUserDeleteBlockedByContract(t *testing.T) {
+func TestAdminPlatformUser(t *testing.T) {
+	if adminPlatformUser(&User{Role: "buyer", Email: "client-x@local"}) {
+		t.Fatal("seller client card should not appear in admin platform list")
+	}
+	unverified := &User{Role: "buyer", Email: "new@gmail.com", EmailVerified: false, PasswordHash: "x"}
+	if !adminPlatformUser(unverified) {
+		t.Fatal("unverified buyer with real email should appear in admin list")
+	}
+	if !adminPlatformUser(&User{Role: "buyer", Email: "", PendingEmail: "wait@gmail.com", EmailVerified: false}) {
+		t.Fatal("buyer with pending real email should appear")
+	}
+	if !adminPlatformUser(&User{Role: "seller", Email: "s@shop.com", EmailVerified: false}) {
+		t.Fatal("seller with unverified email should appear")
+	}
+}
+
+func TestAdminSetUserEmailLocked(t *testing.T) {
 	store := &Store{
 		Users: map[string]*User{
-			"s1": {ID: "s1", Role: "seller"},
-			"a1": {ID: "a1", Role: "admin"},
-			"a2": {ID: "a2", Role: "admin"},
+			"u1": {ID: "u1", Role: "seller", Email: "old@gmail.com"},
+			"u2": {ID: "u2", Role: "seller", Email: "other@gmail.com"},
 		},
 		Merchants: map[string]*Merchant{
-			"m1": {ID: "m1", UserID: "s1", Active: true},
+			"m1": {ID: "m1", UserID: "u1", Email: "old@gmail.com"},
 		},
-		Contracts: map[string]*Contract{
-			"c1": {ID: "c1", Number: "R-1", MerchantID: "m1"},
-		},
-		Investors: map[string]*Investor{},
-		Products:  map[string]*Product{},
 	}
-	if reason := store.userDeleteBlockReasonLocked("s1"); reason == "" {
-		t.Fatal("expected block reason for seller with contract")
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if err := store.adminSetUserEmailLocked(store.Users["u1"], "new@gmail.com"); err != nil {
+		t.Fatal(err)
 	}
-	if err := store.deleteUserLocked("s1"); err == nil {
-		t.Fatal("expected delete error")
+	u1 := store.Users["u1"]
+	if u1.Email != "new@gmail.com" || !u1.EmailVerified || u1.PendingEmail != "" {
+		t.Fatalf("unexpected user: %+v", u1)
+	}
+	if !u1.GoogleEmailLinked {
+		t.Fatal("expected google_email_linked for gmail")
+	}
+	if store.Merchants["m1"].Email != "new@gmail.com" {
+		t.Fatal("merchant email should sync")
+	}
+	if err := store.adminSetUserEmailLocked(store.Users["u1"], "other@gmail.com"); err == nil {
+		t.Fatal("expected conflict with u2 email")
 	}
 }

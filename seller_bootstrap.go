@@ -79,6 +79,8 @@ func (a *App) handleSeller(w http.ResponseWriter, r *http.Request, parts []strin
 	stats := a.store.computeStatsOverviewLocked(user)
 	merchant := a.sellerMerchantLocked(user)
 	yookassa := a.yookassaSettingsPayload(merchant)
+	telegramBot := a.telegramSettingsPayload(merchant, user)
+	clientReminders := a.clientReminderSettingsPayload(merchant)
 
 	sellerEarnings := a.store.aggregateSellerEarningsLocked(user)
 	investorsLifetime, investorsByMonth, investorsEarnings := a.store.aggregateAllInvestorsEarningsLocked(user)
@@ -92,6 +94,9 @@ func (a *App) handleSeller(w http.ResponseWriter, r *http.Request, parts []strin
 		"notifications":       a.store.buildNotificationsLocked(user, days),
 		"reviews":             a.store.sellerReviewsLocked(user),
 		"yookassa_settings":   yookassa,
+		"telegram_settings":       telegramBot,
+		"client_reminder_settings": clientReminders,
+		"team_access":              a.store.teamAccessPayloadLocked(user, merchant),
 		"investor_overview":   a.store.computeInvestorsOverviewLocked(user, forecastMonths),
 		"monthly_analytics":   a.store.sellerMonthlyAnalyticsLocked(user, 6),
 		"subscription":        a.store.subscriptionStatusLocked(user),

@@ -15,6 +15,10 @@ import (
 
 const yookassaAPIURL = "https://api.yookassa.ru/v3/payments"
 
+// yookassaHTTPClient has an explicit timeout so payment API calls cannot
+// hang indefinitely if the YooKassa API is slow or unresponsive.
+var yookassaHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
 type CheckoutPayment struct {
 	ID              string     `json:"id"`
 	YooKassaID      string     `json:"yookassa_id,omitempty"`
@@ -176,7 +180,7 @@ func (a *App) createYooKassaPaymentWithCreds(shopID, secret, merchantID string, 
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Idempotence-Key", checkout.ID)
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := yookassaHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +211,7 @@ func (a *App) fetchYooKassaPayment(yookassaID, shopID, secret string) (*yookassa
 		return nil, err
 	}
 	httpReq.Header.Set("Authorization", yookassaAuthHeaderFor(shopID, secret))
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := yookassaHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
@@ -269,20 +273,24 @@ func (a *App) yookassaWebhook(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		recordWebhookError("yookassa", "bad_request")
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 	var notification yookassaWebhookNotification
 	if err := json.Unmarshal(body, &notification); err != nil {
+		recordWebhookError("yookassa", "bad_request")
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 	if notification.Event != "payment.succeeded" {
+		recordWebhookRequest("yookassa", "ignored")
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
 		return
 	}
 	yookassaID := notification.Object.ID
 	if yookassaID == "" {
+		recordWebhookError("yookassa", "bad_request")
 		writeError(w, http.StatusBadRequest, "missing payment id")
 		return
 	}
@@ -303,24 +311,29 @@ func (a *App) yookassaWebhook(w http.ResponseWriter, r *http.Request) {
 	shopID, secret, credsOK := a.yookassaCredsForCheckoutLocked(checkout)
 	a.store.mu.RUnlock()
 	if internalID == "" || !credsOK {
+		recordWebhookError("yookassa", "not_found")
 		writeError(w, http.StatusBadRequest, "unknown payment")
 		return
 	}
 	remote, err := a.fetchYooKassaPayment(yookassaID, shopID, secret)
 	if err != nil {
 		log.Printf("yookassa webhook verify failed: %v", err)
+		recordWebhookError("yookassa", "verify_failed")
 		writeError(w, http.StatusBadGateway, "cannot verify payment")
 		return
 	}
 	if remote.Status != "succeeded" {
+		recordWebhookRequest("yookassa", "ignored")
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
 		return
 	}
 	if err := a.completeCheckoutPayment(internalID, yookassaID); err != nil {
 		log.Printf("yookassa complete payment failed: %v", err)
+		recordWebhookError("yookassa", "processing_failed")
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	recordWebhookRequest("yookassa", "success")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

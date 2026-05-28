@@ -12,6 +12,51 @@ func userAccountEnabled(u *User) bool {
 	return u != nil && !u.Deactivated
 }
 
+// adminPlatformUser — все аккаунты платформы для админки (email подтверждён или нет).
+func adminPlatformUser(u *User) bool {
+	if u == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Role)) {
+	case "admin", "seller":
+		return true
+	case "buyer":
+		if isPlaceholderBuyerEmail(u.Email) && strings.TrimSpace(u.PendingEmail) == "" {
+			return false
+		}
+		if pending := strings.TrimSpace(u.PendingEmail); pending != "" && isPlaceholderBuyerEmail(pending) {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// platformMemberUser — аккаунт платформы (саморегистрация / админ / продавец), не карточка клиента у продавца.
+func platformMemberUser(u *User) bool {
+	if u == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Role)) {
+	case "admin", "seller":
+		return true
+	case "buyer":
+		if isPlaceholderBuyerEmail(u.Email) {
+			return false
+		}
+		if !u.EmailVerified {
+			return false
+		}
+		if strings.TrimSpace(u.PasswordHash) == "" && !userHasGoogleLogin(u) && u.VKID == "" && u.TelegramID == "" {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Store) adminCountLocked() int {
 	n := 0
 	for _, u := range s.Users {
@@ -214,6 +259,38 @@ func (s *Store) deleteUserLocked(userID string) error {
 	}
 
 	delete(s.Users, userID)
+	return nil
+}
+
+func (s *Store) adminSetUserEmailLocked(target *User, email string) error {
+	if target == nil {
+		return errors.New("пользователь не найден")
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	if !isValidEmail(email) {
+		return errors.New("укажите корректный email")
+	}
+	for _, u := range s.Users {
+		if u == nil || u.ID == target.ID {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(u.Email), email) {
+			return errors.New("этот email уже используется")
+		}
+		if strings.EqualFold(strings.TrimSpace(u.PendingEmail), email) {
+			return errors.New("этот email уже ожидает подтверждения у другого пользователя")
+		}
+	}
+	target.Email = email
+	target.PendingEmail = ""
+	target.EmailVerified = true
+	target.IsTest = isTestEmail(email)
+	applyGoogleLinkAfterEmailVerifyLocked(target, email)
+	target.UpdatedAt = time.Now().UTC()
+	if merchant := s.merchantForUserLocked(target.ID); merchant != nil {
+		merchant.Email = email
+		merchant.UpdatedAt = target.UpdatedAt
+	}
 	return nil
 }
 

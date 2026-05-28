@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -21,21 +22,27 @@ const (
 )
 
 type SupportReport struct {
-	ID             string    `json:"id"`
-	UserID         string    `json:"user_id,omitempty"`
-	UserEmail      string    `json:"user_email,omitempty"`
-	Message        string    `json:"message"`
-	PageURL        string    `json:"page_url"`
-	AppPage        string    `json:"app_page,omitempty"`
-	UserAgent      string    `json:"user_agent"`
-	IP             string    `json:"ip,omitempty"`
-	HARPath        string    `json:"har_path,omitempty"`
-	AttachmentPath string    `json:"attachment_path,omitempty"`
-	AttachmentName string    `json:"attachment_name,omitempty"`
-	AttachmentMIME string    `json:"attachment_mime,omitempty"`
-	HARSize        int64     `json:"har_size,omitempty"`
-	AttachmentSize int64     `json:"attachment_size,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID              string               `json:"id"`
+	UserID          string               `json:"user_id,omitempty"`
+	UserEmail       string               `json:"user_email,omitempty"`
+	Message         string               `json:"message"`
+	PageURL         string               `json:"page_url"`
+	AppPage         string               `json:"app_page,omitempty"`
+	UserAgent       string               `json:"user_agent"`
+	IP              string               `json:"ip,omitempty"`
+	HARPath         string               `json:"har_path,omitempty"`
+	AttachmentPath  string               `json:"attachment_path,omitempty"`
+	AttachmentName  string               `json:"attachment_name,omitempty"`
+	AttachmentMIME  string               `json:"attachment_mime,omitempty"`
+	HARSize         int64                `json:"har_size,omitempty"`
+	AttachmentSize  int64                `json:"attachment_size,omitempty"`
+	Status          string               `json:"status,omitempty"`
+	Priority        string               `json:"priority,omitempty"`
+	DueAt           *time.Time           `json:"due_at,omitempty"`
+	FirstResponseAt *time.Time           `json:"first_response_at,omitempty"`
+	ResolvedAt      *time.Time           `json:"resolved_at,omitempty"`
+	Replies         []SupportReportReply `json:"replies,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
 }
 
 func supportReportsRoot() string {
@@ -75,6 +82,17 @@ func (s *Store) ensureSupportReportSchema() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_support_reports_created ON support_reports(created_at DESC);
 	`)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'open';
+		ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal';
+		ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
+		ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS first_response_at TIMESTAMPTZ;
+		ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;
+		ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS replies JSONB NOT NULL DEFAULT '[]';
+	`)
 	return err
 }
 
@@ -97,14 +115,39 @@ func (a *App) handleAdminSupportReports(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if len(parts) == 3 && parts[2] == "support-reports" && r.Method == http.MethodGet {
-		items, err := a.store.listSupportReports()
+		filter := supportReportListFilterFromQuery(r.URL.Query().Get("status"))
+		items, err := a.store.listSupportReports(filter)
 		if err != nil {
 			log.Printf("support reports list: %v", err)
 			writeError(w, http.StatusInternalServerError, "не удалось загрузить отчёты")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		counts, err := a.store.supportReportStatusCounts()
+		if err != nil {
+			log.Printf("support reports counts: %v", err)
+			counts = map[string]int{}
+		}
+		out := make([]map[string]any, 0, len(items))
+		for i := range items {
+			out = append(out, supportReportAPIPayload(&items[i]))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":  out,
+			"filter": filter.Mode,
+			"counts": counts,
+		})
 		return
+	}
+	if len(parts) >= 4 && parts[2] == "support-reports" {
+		reportID := parts[3]
+		if len(parts) == 4 && (r.Method == http.MethodPatch || r.Method == http.MethodPut) {
+			a.adminUpdateSupportReport(w, r, user, reportID)
+			return
+		}
+		if len(parts) == 5 && parts[4] == "reply" && r.Method == http.MethodPost {
+			a.adminReplySupportReport(w, r, user, reportID)
+			return
+		}
 	}
 	if len(parts) >= 4 && parts[2] == "support-reports" && r.Method == http.MethodGet {
 		reportID := parts[3]
@@ -114,7 +157,7 @@ func (a *App) handleAdminSupportReports(w http.ResponseWriter, r *http.Request, 
 				writeError(w, http.StatusNotFound, "отчёт не найден")
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"report": report})
+			writeJSON(w, http.StatusOK, map[string]any{"report": supportReportAPIPayload(report)})
 			return
 		}
 		if len(parts) == 5 {
@@ -139,27 +182,112 @@ func (a *App) handleAdminSupportReports(w http.ResponseWriter, r *http.Request, 
 	writeError(w, http.StatusNotFound, "not found")
 }
 
-func (s *Store) listSupportReports() ([]SupportReport, error) {
+func (s *Store) supportReportStatusCounts() (map[string]int, error) {
+	if s.db == nil {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.supportReportStatusCountsLocked(), nil
+	}
+	rows, err := s.db.Query(`
+		SELECT COALESCE(status, 'open'), COUNT(*)::int
+		FROM support_reports
+		GROUP BY COALESCE(status, 'open')
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{
+		"active":  0,
+		"archive": 0,
+		"all":     0,
+	}
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, err
+		}
+		status = normalizeSupportStatus(status)
+		counts[status] = n
+		counts["all"] += n
+		if supportReportIsArchived(status) {
+			counts["archive"] += n
+		} else {
+			counts["active"] += n
+		}
+	}
+	return counts, rows.Err()
+}
+
+func (s *Store) supportReportStatusCountsLocked() map[string]int {
+	counts := map[string]int{
+		"active":  0,
+		"archive": 0,
+		"all":     0,
+	}
+	for _, item := range s.SupportReports {
+		if item == nil {
+			continue
+		}
+		status := normalizeSupportStatus(item.Status)
+		counts[status]++
+		counts["all"]++
+		if supportReportIsArchived(status) {
+			counts["archive"]++
+		} else {
+			counts["active"]++
+		}
+	}
+	return counts
+}
+
+func sortSupportReportsByCreatedDesc(items []SupportReport) {
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+}
+
+func (s *Store) listSupportReports(filter SupportReportListFilter) ([]SupportReport, error) {
 	if s.db == nil {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		items := make([]SupportReport, 0, len(s.SupportReports))
 		for _, item := range s.SupportReports {
 			if item != nil {
-				items = append(items, *item)
+				copy := *item
+				supportReportApplyDefaults(&copy)
+				if filter.matchesReport(&copy) {
+					items = append(items, copy)
+				}
 			}
 		}
+		sortSupportReportsByCreatedDesc(items)
 		return items, nil
 	}
-	rows, err := s.db.Query(`
+	statusArg := 2
+	where, err := filter.sqlWhereClause(&statusArg)
+	if err != nil {
+		return nil, err
+	}
+	query := `
 		SELECT id, COALESCE(user_id, ''), COALESCE(user_email, ''), message,
 			COALESCE(page_url, ''), COALESCE(app_page, ''), COALESCE(user_agent, ''), COALESCE(ip, ''),
 			COALESCE(attachment_name, ''), COALESCE(attachment_mime, ''),
-			COALESCE(length(har), 0), COALESCE(length(attachment), 0), created_at
+			COALESCE(length(har), 0), COALESCE(length(attachment), 0), created_at,
+			COALESCE(status, 'open'), COALESCE(priority, 'normal'), due_at, first_response_at, resolved_at,
+			COALESCE(replies, '[]')
 		FROM support_reports
+	` + where + `
 		ORDER BY created_at DESC
 		LIMIT $1
-	`, supportReportRetention)
+	`
+	var rows *sql.Rows
+	if filter.Mode == "status" {
+		rows, err = s.db.Query(query, supportReportRetention, filter.Status)
+	} else {
+		rows, err = s.db.Query(query, supportReportRetention)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -167,14 +295,28 @@ func (s *Store) listSupportReports() ([]SupportReport, error) {
 	items := make([]SupportReport, 0)
 	for rows.Next() {
 		var item SupportReport
+		var dueAt, firstResp, resolvedAt sql.NullTime
+		var repliesRaw []byte
 		if err := rows.Scan(
 			&item.ID, &item.UserID, &item.UserEmail, &item.Message,
 			&item.PageURL, &item.AppPage, &item.UserAgent, &item.IP,
 			&item.AttachmentName, &item.AttachmentMIME,
 			&item.HARSize, &item.AttachmentSize, &item.CreatedAt,
+			&item.Status, &item.Priority, &dueAt, &firstResp, &resolvedAt, &repliesRaw,
 		); err != nil {
 			return nil, err
 		}
+		if dueAt.Valid {
+			item.DueAt = &dueAt.Time
+		}
+		if firstResp.Valid {
+			item.FirstResponseAt = &firstResp.Time
+		}
+		if resolvedAt.Valid {
+			item.ResolvedAt = &resolvedAt.Time
+		}
+		item.Replies = decodeSupportReplies(repliesRaw)
+		supportReportApplyDefaults(&item)
 		items = append(items, item)
 	}
 	return items, rows.Err()
@@ -189,24 +331,41 @@ func (s *Store) getSupportReportMeta(id string) (*SupportReport, error) {
 			return nil, sql.ErrNoRows
 		}
 		copy := *item
+		supportReportApplyDefaults(&copy)
 		return &copy, nil
 	}
 	var item SupportReport
+	var dueAt, firstResp, resolvedAt sql.NullTime
+	var repliesRaw []byte
 	err := s.db.QueryRow(`
 		SELECT id, COALESCE(user_id, ''), COALESCE(user_email, ''), message,
 			COALESCE(page_url, ''), COALESCE(app_page, ''), COALESCE(user_agent, ''), COALESCE(ip, ''),
 			COALESCE(attachment_name, ''), COALESCE(attachment_mime, ''),
-			COALESCE(length(har), 0), COALESCE(length(attachment), 0), created_at
+			COALESCE(length(har), 0), COALESCE(length(attachment), 0), created_at,
+			COALESCE(status, 'open'), COALESCE(priority, 'normal'), due_at, first_response_at, resolved_at,
+			COALESCE(replies, '[]')
 		FROM support_reports WHERE id = $1
 	`, id).Scan(
 		&item.ID, &item.UserID, &item.UserEmail, &item.Message,
 		&item.PageURL, &item.AppPage, &item.UserAgent, &item.IP,
 		&item.AttachmentName, &item.AttachmentMIME,
 		&item.HARSize, &item.AttachmentSize, &item.CreatedAt,
+		&item.Status, &item.Priority, &dueAt, &firstResp, &resolvedAt, &repliesRaw,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if dueAt.Valid {
+		item.DueAt = &dueAt.Time
+	}
+	if firstResp.Valid {
+		item.FirstResponseAt = &firstResp.Time
+	}
+	if resolvedAt.Valid {
+		item.ResolvedAt = &resolvedAt.Time
+	}
+	item.Replies = decodeSupportReplies(repliesRaw)
+	supportReportApplyDefaults(&item)
 	return &item, nil
 }
 
@@ -346,6 +505,9 @@ func (a *App) createSupportReport(w http.ResponseWriter, r *http.Request) {
 	if attachName == "" {
 		attachName = "attachment.bin"
 	}
+	now := time.Now().UTC()
+	priority := SupportPriorityNormal
+	due := supportReportDueAt(now, priority)
 	report := &SupportReport{
 		ID:             reportID,
 		Message:        message,
@@ -355,7 +517,11 @@ func (a *App) createSupportReport(w http.ResponseWriter, r *http.Request) {
 		IP:             a.clientIP(r),
 		AttachmentName: attachName,
 		AttachmentMIME: attachContentType,
-		CreatedAt:      time.Now().UTC(),
+		Status:         SupportStatusOpen,
+		Priority:       priority,
+		DueAt:          &due,
+		Replies:        []SupportReportReply{},
+		CreatedAt:      now,
 	}
 	if user != nil {
 		report.UserID = user.ID
@@ -430,14 +596,21 @@ func (s *Store) insertSupportReport(report *SupportReport, har, attachment []byt
 	if s.db == nil {
 		return sql.ErrConnDone
 	}
-	_, err := s.db.Exec(`
+	repliesJSON, err := encodeSupportReplies(report.Replies)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
 		INSERT INTO support_reports (
 			id, user_id, user_email, message, page_url, app_page, user_agent, ip,
-			har, attachment, attachment_name, attachment_mime, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+			har, attachment, attachment_name, attachment_mime, created_at,
+			status, priority, due_at, first_response_at, resolved_at, replies
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 	`, report.ID, nullString(report.UserID), nullString(report.UserEmail), report.Message,
 		report.PageURL, report.AppPage, report.UserAgent, report.IP,
-		har, attachment, report.AttachmentName, report.AttachmentMIME, report.CreatedAt)
+		har, attachment, report.AttachmentName, report.AttachmentMIME, report.CreatedAt,
+		normalizeSupportStatus(report.Status), normalizeSupportPriority(report.Priority),
+		report.DueAt, report.FirstResponseAt, report.ResolvedAt, repliesJSON)
 	return err
 }
 

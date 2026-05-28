@@ -318,7 +318,7 @@ func (s *Store) buildClientProfileLocked(viewer *User, clientID string) (*Client
 	}
 	avg, count := s.clientRatingLocked(clientID)
 	profile := &ClientProfile{
-		User:          publicUser(client),
+		User:          publicClient(client),
 		Phones:        phones,
 		Scope:         s.clientScopeForListLocked(client, viewer.ID),
 		PendingChange: s.pendingClientChangeLocked(clientID),

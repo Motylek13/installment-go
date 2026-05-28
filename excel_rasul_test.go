@@ -108,6 +108,68 @@ func TestRasulFixTotalAmountSkipsCorrectRemainder(t *testing.T) {
 	}
 }
 
+func TestRasulCanonicalSellingPriceFixes51800Catalog(t *testing.T) {
+	contract := &Contract{
+		DownPayment:    Money(2000000),
+		TotalAmount:    Money(2940000),
+		TermMonths:     3,
+		InterestRate:   15,
+	}
+	product := &Product{
+		Cost:             Money(4300000),
+		Price:            Money(5180000),
+		InstallmentTerms: []ProductTerm{{Months: 3, MarkupPercent: 15}},
+	}
+	if got := rasulCanonicalSellingPrice(contract, product); got != Money(4940000) {
+		t.Fatalf("canonical selling %d want 4940000 (col 57), not 51800", got)
+	}
+	contract.TotalAmount = Money(5180000)
+	gotInflated := rasulCanonicalSellingPrice(contract, product)
+	if gotInflated >= Money(5180000) {
+		t.Fatalf("inflated deal must not return 51800, got %d", gotInflated)
+	}
+	if pct := rasulCostMarkupPercent(product.Cost, gotInflated); pct < 12 || pct > 17 {
+		t.Fatalf("selling %d markup %.2f%% want ~15%% on cost", gotInflated, pct)
+	}
+}
+
+func TestRasulSellingPriceNotInflatedByWrongSchedule(t *testing.T) {
+	contract := &Contract{
+		DownPayment:    Money(2000000),
+		TotalAmount:    Money(2940000),
+		MonthlyPayment: Money(940000),
+		TermMonths:     3,
+	}
+	product := &Product{Cost: Money(4300000), Price: Money(4940000)}
+	// График с завышенным платежом (как после старого calculateTerms): 10600×3 + 20000 = 51800.
+	wrongHint := Money(1060000)
+	if got := rasulSellingPriceForReconcile(contract, product, wrongHint); got != Money(4940000) {
+		t.Fatalf("selling %d want 4940000 (col 57), not inflated from schedule", got)
+	}
+}
+
+func TestCalculateTermsUsesCostMarkupNotDouble(t *testing.T) {
+	product := &Product{
+		Price:                Money(4940000),
+		Cost:                 Money(4300000),
+		MinInstallmentPeriod: 3,
+		MaxInstallmentPeriod: 3,
+	}
+	terms, err := calculateTerms(product, 3, Money(2000000), 15, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if terms.TotalAmount != Money(2940000) {
+		t.Fatalf("total_amount %d want 2940000 (49400−20000)", terms.TotalAmount)
+	}
+	if terms.Commission != Money(640000) {
+		t.Fatalf("commission %d want 640000 (29400−23000)", terms.Commission)
+	}
+	if terms.MonthlyPayment != Money(980000) && terms.MonthlyPayment != Money(980001) {
+		t.Fatalf("monthly %d want ~980000 (29400/3)", terms.MonthlyPayment)
+	}
+}
+
 func TestRasulDeriveDealAmountsContract43(t *testing.T) {
 	amounts := rasulDeriveDealAmounts(4300000, 4940000, 2000000, 3)
 	if amounts.SellingPrice != 4940000 {
@@ -272,6 +334,45 @@ func TestImportRasulWorkbook(t *testing.T) {
 	}
 }
 
+func TestRasulFixTotalAmount4940004(t *testing.T) {
+	contract := &Contract{DownPayment: Money(2000000), TotalAmount: Money(4940004)}
+	product := &Product{Cost: Money(4300000), Price: Money(6940004)}
+	if !rasulFixTotalAmountIfFullPriceStored(contract, product) {
+		t.Fatal("expected fix for prod snapshot total_amount")
+	}
+	if contract.TotalAmount != Money(2940004) {
+		t.Fatalf("total_amount %d want 2940004", contract.TotalAmount)
+	}
+}
+
+func TestReconcileRasulContract43ProdSnapshotDirect(t *testing.T) {
+	productID := "p43"
+	contractID := "c43"
+	store := &Store{
+		Products: map[string]*Product{
+			productID: {
+				ID: productID, Price: Money(6940004), Cost: Money(4300000),
+				MinInstallmentPeriod: 3, MaxInstallmentPeriod: 3,
+				InstallmentTerms: []ProductTerm{{Months: 3, MarkupPercent: 15}},
+			},
+		},
+		Contracts: map[string]*Contract{
+			contractID: {
+				ID: contractID, Number: "R-43", ProductID: productID,
+				TermMonths: 6, MonthlyPayment: Money(823334),
+				TotalAmount: Money(4940004), DownPayment: Money(2000000),
+				Notes: "Импорт Excel «Расул». Внешний № 43.",
+			},
+		},
+	}
+	c := store.Contracts[contractID]
+	p := store.Products[productID]
+	store.reconcileRasulContractLocked(c, p)
+	if c.TotalAmount != Money(2940004) {
+		t.Fatalf("after reconcileRasul total_amount %d want 2940004", c.TotalAmount)
+	}
+}
+
 func TestReconcileRasulContract43ProdSnapshot(t *testing.T) {
 	productID := "p43"
 	contractID := "c43"
@@ -334,8 +435,8 @@ func TestReconcileRasulContract43ProdSnapshot(t *testing.T) {
 	if c.TotalAmount != Money(2940004) {
 		t.Fatalf("total_amount %d want 2940004", c.TotalAmount)
 	}
-	if c.MonthlyPayment != Money(980002) && c.MonthlyPayment != Money(980001) && c.MonthlyPayment != Money(980000) {
-		t.Fatalf("monthly_payment %d unexpected", c.MonthlyPayment)
+	if c.MonthlyPayment != Money(940000) {
+		t.Fatalf("monthly_payment %d want 940000 (Excel col 19)", c.MonthlyPayment)
 	}
 	if p.Price != Money(4940004) {
 		t.Fatalf("product price %d want 4940004", p.Price)

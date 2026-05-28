@@ -1,0 +1,7 @@
+{{ define "telegram.default.message" }}
+{{ range .Alerts }}
+<b>{{ .Labels.alertname }}</b> ({{ .Labels.severity }})
+{{ .Annotations.summary }}
+{{ .Annotations.description }}
+{{ end }}
+{{ end }}

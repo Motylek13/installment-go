@@ -268,7 +268,7 @@ func (s *Store) searchClientsGloballyLocked(viewer *User, query string, limit in
 			continue
 		}
 		if clientMatchesQuery(client, query) {
-			results = append(results, publicUser(client))
+			results = append(results, publicClient(client))
 		}
 	}
 	sort.Slice(results, func(i, j int) bool {
@@ -376,7 +376,7 @@ func (s *Store) clientsListForSellerLocked(user *User) []clientListItem {
 	out := make([]clientListItem, 0, len(clients))
 	for _, client := range clients {
 		link := s.sellerClientLinkLocked(user.ID, client.ID)
-		item := clientListItem{User: publicUser(client), Scope: s.clientScopeForListLocked(client, user.ID)}
+		item := clientListItem{User: publicClient(client), Scope: s.clientScopeForListLocked(client, user.ID)}
 		if link != nil {
 			item.SellerNotes = link.Notes
 		}
@@ -427,7 +427,7 @@ func (a *App) handleAdminGlobalClients(w http.ResponseWriter, r *http.Request, p
 				continue
 			}
 			similar := a.store.findSimilarClientsLocked(client, clientID)
-			items = append(items, row{Verification: v, Client: client, SimilarClients: similar})
+			items = append(items, row{Verification: v, Client: publicUser(client), SimilarClients: similar})
 		}
 		sort.Slice(items, func(i, j int) bool {
 			return items[i].Verification.SubmittedAt.After(items[j].Verification.SubmittedAt)
@@ -477,7 +477,7 @@ func (a *App) handleAdminGlobalClients(w http.ResponseWriter, r *http.Request, p
 		}
 		resp := map[string]any{"verification": a.store.globalVerificationLocked(targetID), "client_id": targetID}
 		if c := a.store.Users[targetID]; c != nil {
-			resp["client"] = c
+			resp["client"] = publicUser(c)
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return

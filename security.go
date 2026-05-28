@@ -84,7 +84,7 @@ func (a *App) writeAuthJSON(w http.ResponseWriter, r *http.Request, status int, 
 	}
 	if token, ok := payload["token"].(string); ok && token != "" {
 		a.setSessionCookie(w, token)
-		if isProduction() {
+		if isProduction() && !isMobileAPIClient(r) {
 			delete(payload, "token")
 		}
 	}
@@ -97,6 +97,13 @@ var sensitiveQueryKeys = []string{
 }
 
 func redirectWithoutSensitiveQuery(w http.ResponseWriter, r *http.Request) bool {
+	// OAuth callbacks use ?code= authorization_code; do not strip it.
+	if r.URL.Path == "/vk-oauth-callback" {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/auth/oauth/") && strings.HasSuffix(r.URL.Path, "/callback") {
+		return false
+	}
 	q := r.URL.Query()
 	changed := false
 	hadPassword := false
@@ -136,7 +143,37 @@ type rateLimiter struct {
 }
 
 func newRateLimiter() *rateLimiter {
-	return &rateLimiter{entries: map[string][]time.Time{}}
+	rl := &rateLimiter{entries: map[string][]time.Time{}}
+	go rl.cleanupLoop()
+	return rl
+}
+
+// cleanupLoop periodically removes stale entries so the map does not grow
+// unboundedly when many unique source IPs are seen (e.g. during a DDoS).
+func (rl *rateLimiter) cleanupLoop() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		rl.cleanup()
+	}
+}
+
+func (rl *rateLimiter) cleanup() {
+	cutoff := time.Now().Add(-10 * time.Minute)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	for key, times := range rl.entries {
+		allExpired := true
+		for _, t := range times {
+			if t.After(cutoff) {
+				allExpired = false
+				break
+			}
+		}
+		if allExpired {
+			delete(rl.entries, key)
+		}
+	}
 }
 
 func (rl *rateLimiter) allow(key string, limit int, window time.Duration) bool {
@@ -195,6 +232,21 @@ func (a *App) clearSessionCookie(w http.ResponseWriter) {
 		Secure:   isProduction(),
 		MaxAge:   -1,
 	})
+}
+
+func isMobileAPIClient(r *http.Request) bool {
+	// X-App-Platform is the primary signal: mobile apps set it explicitly.
+	// This header cannot be set by cross-origin requests (CORS), but can be
+	// set by same-origin XSS — treat it as a convenience hint, not a
+	// security boundary. The token in the response body is required only
+	// because native apps cannot access HttpOnly cookies; web clients keep
+	// the token only in the cookie.
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("X-App-Platform"))) {
+	case "ios", "android":
+		return true
+	}
+	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+	return strings.Contains(ua, "installmentgo-ios") || strings.Contains(ua, "installmentgo-android")
 }
 
 func sessionTokenFromRequest(r *http.Request) string {
@@ -285,11 +337,22 @@ func authDevMode() bool {
 	smtpConfigured := strings.TrimSpace(os.Getenv("SMTP_HOST")) != ""
 	if v := strings.TrimSpace(os.Getenv("AUTH_DEV_MODE")); v != "" {
 		if v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes") {
+			log.Printf("WARNING: AUTH_DEV_MODE is enabled — auth codes are returned in API responses. " +
+				"Never enable this in production (ensure APP_ENV=production or configure SMTP_HOST)")
 			return true
 		}
 		if v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "no") {
+			if !smtpConfigured {
+				log.Printf("WARNING: SMTP not configured and AUTH_DEV_MODE=0 — auth codes will not be " +
+					"delivered. Set SMTP_HOST or AUTH_DEV_MODE=1 for local development.")
+			}
 			return !smtpConfigured
 		}
 	}
-	return !smtpConfigured
+	if !smtpConfigured {
+		log.Printf("WARNING: SMTP_HOST is not set — auth dev mode active, auth codes returned in API responses. " +
+			"Configure SMTP_HOST or set APP_ENV=production before deploying.")
+		return true
+	}
+	return false
 }

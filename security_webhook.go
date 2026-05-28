@@ -37,6 +37,7 @@ func yookassaWebhookAllowed(r *http.Request) bool {
 func (a *App) guardYooKassaWebhook(w http.ResponseWriter, r *http.Request) bool {
 	if !yookassaWebhookAllowed(r) {
 		auditLog("webhook_blocked", "warn", "yookassa webhook ip not allowed", r, "", map[string]any{"ip": a.clientIP(r)})
+		recordWebhookError("yookassa", "forbidden")
 		writeSafeError(w, http.StatusForbidden, "forbidden")
 		return false
 	}
@@ -48,6 +49,7 @@ func (a *App) guardYooKassaWebhook(w http.ResponseWriter, r *http.Request) bool 
 		}
 		if got != secret {
 			auditLog("webhook_blocked", "warn", "yookassa webhook secret mismatch", r, "", nil)
+			recordWebhookError("yookassa", "forbidden")
 			writeSafeError(w, http.StatusForbidden, "forbidden")
 			return false
 		}

@@ -279,32 +279,114 @@ func rasulInstallmentDueDates(file *excelize.File, rowIdx int) []time.Time {
 	return out
 }
 
-// rasulSellingPriceForReconcile — кол. «Рассрочка» (57): цена с наценкой (не путать с total_amount договора).
-func rasulSellingPriceForReconcile(contract *Contract, product *Product, monthlyHint Money) Money {
+// rasulCanonicalSellingPrice — кол. «Рассрочка» (57): себестоимость × (1+наценка%) или взнос+тело, без завышения каталога.
+func rasulCanonicalSellingPrice(contract *Contract, product *Product) Money {
 	if contract != nil {
 		rasulFixTotalAmountIfFullPriceStored(contract, product)
 	}
-	selling := rasulFullSellingPrice(contract, product)
-	mrTerm := 0
+	fromDeal := rasulFullSellingPrice(contract, product)
+	cost := Money(0)
 	if product != nil {
-		mrTerm = product.MinInstallmentPeriod
-		if mrTerm < 1 && len(product.InstallmentTerms) == 1 {
-			mrTerm = product.InstallmentTerms[0].Months
+		cost = product.Cost
+	}
+	if cost <= 0 {
+		if product != nil && product.Price > 0 {
+			return product.Price
 		}
-		if product.MinInstallmentPeriod == product.MaxInstallmentPeriod && product.MinInstallmentPeriod >= 1 {
-			mrTerm = product.MinInstallmentPeriod
+		return fromDeal
+	}
+	markup := 0.0
+	if contract != nil {
+		markup = contract.InterestRate
+	}
+	if contract != nil && product != nil && contract.TermMonths > 0 {
+		for _, term := range product.InstallmentTerms {
+			if term.Months == contract.TermMonths && term.MarkupPercent > 0 {
+				markup = term.MarkupPercent
+				break
+			}
 		}
 	}
-	if mrTerm < 1 && contract != nil && contract.TermMonths >= 1 && contract.TermMonths <= 36 {
-		mrTerm = contract.TermMonths
+	if markup <= 0 && product != nil && product.Price > cost {
+		markup = rasulCostMarkupPercent(cost, product.Price)
 	}
-	if contract != nil && monthlyHint > 0 && mrTerm >= 1 && contract.DownPayment > 0 {
-		fromMR := contract.DownPayment + monthlyHint*Money(mrTerm)
-		if fromMR > selling {
-			selling = fromMR
+	if markup <= 0 {
+		return fromDeal
+	}
+	fromCost := Money(math.Round(float64(cost) * (1 + markup/100)))
+	if fromDeal <= 0 {
+		return fromCost
+	}
+	// Старый баг: product.price / total_amount давали 51 800 вместо 49 400 (кол. 57).
+	if fromDeal > fromCost {
+		pctDeal := rasulCostMarkupPercent(cost, fromDeal)
+		if markup > 0 && pctDeal > markup+3 {
+			return fromCost
+		}
+		if float64(fromDeal-fromCost) > float64(cost)*0.015 {
+			return fromCost
 		}
 	}
-	return selling
+	return fromDeal
+}
+
+func rasulMaxSellingFromMRColumns(contract *Contract, product *Product) Money {
+	if product == nil || product.Cost <= 0 || contract == nil {
+		return 0
+	}
+	capPct := contract.InterestRate + 5
+	if capPct < 18 {
+		capPct = 20
+	}
+	return Money(math.Round(float64(product.Cost) * (1 + capPct/100)))
+}
+
+// rasulSellingEstimateFromMR — оценка кол. 57 по взносу и ежемесячному из Excel/графика.
+func rasulSellingEstimateFromMR(contract *Contract, product *Product, monthlyHint Money) Money {
+	if contract == nil || contract.DownPayment <= 0 {
+		return 0
+	}
+	monthlyForMR := monthlyHint
+	if monthlyForMR <= 0 {
+		monthlyForMR = contract.MonthlyPayment
+	}
+	if monthlyForMR <= 0 {
+		return 0
+	}
+	term := 0
+	if product != nil && product.MinInstallmentPeriod >= 1 && product.MinInstallmentPeriod == product.MaxInstallmentPeriod {
+		term = product.MinInstallmentPeriod
+	} else if contract.TermMonths >= 1 && contract.TermMonths <= 36 {
+		term = contract.TermMonths
+	}
+	if term < 1 {
+		return 0
+	}
+	if contract.MonthlyPayment > 0 {
+		fromStored := contract.DownPayment + contract.MonthlyPayment*Money(term)
+		base := rasulCanonicalSellingPrice(contract, product)
+		if fromStored <= base {
+			monthlyForMR = contract.MonthlyPayment
+		}
+	}
+	if monthlyHint > 0 && contract.MonthlyPayment > 0 && monthlyHint > contract.MonthlyPayment {
+		return 0
+	}
+	return contract.DownPayment + monthlyForMR*Money(term)
+}
+
+// rasulSellingPriceForReconcile — кол. «Рассрочка» (57) для сверки и срока.
+func rasulSellingPriceForReconcile(contract *Contract, product *Product, monthlyHint Money) Money {
+	base := rasulCanonicalSellingPrice(contract, product)
+	mr := rasulSellingEstimateFromMR(contract, product, monthlyHint)
+	if mr <= base {
+		return base
+	}
+	maxMR := rasulMaxSellingFromMRColumns(contract, product)
+	if maxMR > 0 && mr > maxMR {
+		return base
+	}
+	return mr
 }
 
 func rasulMonthlyHintFromSchedule(items []*ScheduleItem) Money {
@@ -351,6 +433,9 @@ func (s *Store) reconcileRasulContractLocked(contract *Contract, product *Produc
 	}
 	scheduleItems := s.scheduleByContractLocked(contract.ID)
 	monthlyHint := rasulMonthlyHintFromSchedule(scheduleItems)
+	if monthlyHint <= 0 {
+		monthlyHint = contract.MonthlyPayment
+	}
 	totalRassrochka := rasulSellingPriceForReconcile(contract, product, monthlyHint)
 	termMonths := product.MinInstallmentPeriod
 	if termMonths < 1 || product.MaxInstallmentPeriod != termMonths {
@@ -362,6 +447,21 @@ func (s *Store) reconcileRasulContractLocked(contract *Contract, product *Produc
 	}
 	amounts := rasulDeriveDealAmounts(cost, totalRassrochka, contract.DownPayment, termMonths)
 	monthly := divideMoney(amounts.TotalInstallment, termMonths, 1)
+	if monthlyHint > 0 {
+		diffHint := monthlyHint - monthly
+		if diffHint < 0 {
+			diffHint = -diffHint
+		}
+		diffStored := contract.MonthlyPayment - monthly
+		if diffStored < 0 {
+			diffStored = -diffStored
+		}
+		if contract.MonthlyPayment <= 0 || diffHint <= diffStored {
+			monthly = monthlyHint
+		}
+	} else if contract.MonthlyPayment > 0 {
+		monthly = contract.MonthlyPayment
+	}
 	costRate := rasulCostMarkupPercent(cost, amounts.SellingPrice)
 	if product.Cost != amounts.Cost {
 		product.Cost = amounts.Cost

@@ -77,7 +77,9 @@ docker compose up -d --build
 curl -fsS http://127.0.0.1:8080/health
 ```
 
-## 4. OAuth (VK / Google)
+## 4. OAuth (VK / Google) и почта
+
+Пошагово (Gmail SMTP, пароли приложений, ключи): **[OAUTH_AND_EMAIL.md](./OAUTH_AND_EMAIL.md)**.
 
 В кабинетах провайдеров добавьте **точные** redirect URI (старые на IP можно удалить):
 

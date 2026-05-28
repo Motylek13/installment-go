@@ -8,12 +8,12 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"math/big"
 	"net/http"
-	"net/smtp"
 	"net/url"
 	"os"
 	"sort"
@@ -26,14 +26,38 @@ import (
 )
 
 type oauthState struct {
-	Provider  string
-	UserID    string
-	ExpiresAt time.Time
+	Provider     string
+	UserID       string
+	CodeVerifier string // VK ID (PKCE)
+	ExpiresAt    time.Time
 }
 
 func isGmailAddress(email string) bool {
 	email = strings.ToLower(strings.TrimSpace(email))
 	return strings.HasSuffix(email, "@gmail.com") || strings.HasSuffix(email, "@googlemail.com")
+}
+
+// userHasGoogleLogin — OAuth Google или подтверждённый Gmail (вход через Google по этой почте).
+func userHasGoogleLogin(user *User) bool {
+	if user == nil {
+		return false
+	}
+	if strings.TrimSpace(user.GoogleID) != "" {
+		return true
+	}
+	return user.GoogleEmailLinked && user.EmailVerified && isGmailAddress(user.Email)
+}
+
+func applyGoogleLinkAfterEmailVerifyLocked(user *User, email string) {
+	if user == nil {
+		return
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	if isGmailAddress(email) {
+		user.GoogleEmailLinked = true
+		return
+	}
+	user.GoogleEmailLinked = false
 }
 
 func isValidEmail(email string) bool {
@@ -67,6 +91,23 @@ func publicUser(user *User) *User {
 	copy.MFASecret = ""
 	copy.SessionVersion = 0
 	return &copy
+}
+
+// publicClient returns a sanitized copy safe for cross-user API responses
+// (e.g. a seller viewing a client). In addition to the auth credentials
+// stripped by publicUser it also removes OAuth provider IDs and internal
+// fields that are only relevant to the account owner.
+func publicClient(user *User) *User {
+	if user == nil {
+		return nil
+	}
+	copy := publicUser(user)
+	copy.GoogleID = ""
+	copy.VKID = ""
+	copy.TelegramID = ""
+	copy.PendingEmail = ""
+	copy.GoogleEmailLinked = false
+	return copy
 }
 
 func (a *App) authPayload(user *User, merchant *Merchant, accessToken string) map[string]any {
@@ -152,14 +193,19 @@ func (a *App) authProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	registrationOn := registrationEnabled()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"google":                registrationOn && strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",
-		"vk":                    registrationOn && strings.TrimSpace(os.Getenv("VK_CLIENT_ID")) != "",
-		"telegram":              registrationOn && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")) != "" && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")) != "",
+	oauthOn := oauthLoginEnabled()
+	resp := map[string]any{
+		"google":                oauthOn && strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",
+		"vk":                    oauthOn && strings.TrimSpace(os.Getenv("VK_CLIENT_ID")) != "",
+		"telegram":              oauthOn && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")) != "" && strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")) != "",
 		"telegram_bot_username": strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")),
 		"gmail_required":        true,
 		"registration_enabled":  registrationOn,
-	})
+	}
+	if oauthOn && strings.TrimSpace(os.Getenv("VK_CLIENT_ID")) != "" {
+		resp["vk_redirect_uri"] = vkOAuthRedirectURI()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (a *App) authSession(w http.ResponseWriter, r *http.Request) {
@@ -469,9 +515,8 @@ func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
 			writeError(w, http.StatusBadRequest, "укажите email")
 			return
 		}
-		oauthBind := pending == "" || !strings.EqualFold(email, pending)
-		if oauthBind && !isGmailAddress(email) {
-			writeError(w, http.StatusBadRequest, "можно привязать только Gmail (@gmail.com)")
+		if user.Role == "seller" && !isGmailAddress(email) {
+			writeError(w, http.StatusBadRequest, "для продавца можно использовать только Gmail (@gmail.com)")
 			return
 		}
 		if !isValidEmail(email) {
@@ -530,6 +575,7 @@ func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
 		user.Email = email
 		user.PendingEmail = ""
 		user.EmailVerified = true
+		applyGoogleLinkAfterEmailVerifyLocked(user, email)
 		user.UpdatedAt = time.Now().UTC()
 		if merchant := a.store.merchantForUserLocked(user.ID); merchant != nil {
 			merchant.Email = email
@@ -732,7 +778,10 @@ func (a *App) oauthStart(w http.ResponseWriter, r *http.Request, provider string
 		return
 	}
 	state := randomHex(16)
-	_ = a.shared.oauthSet(state, oauthState{Provider: provider, ExpiresAt: time.Now().Add(10 * time.Minute)}, 10*time.Minute)
+	if provider == "vk" && vkUsesIDProtocol(strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))) {
+		state = oauthStateToken()
+	}
+	entry := oauthState{Provider: provider, ExpiresAt: time.Now().Add(10 * time.Minute)}
 
 	switch provider {
 	case "google":
@@ -741,22 +790,16 @@ func (a *App) oauthStart(w http.ResponseWriter, r *http.Request, provider string
 			writeError(w, http.StatusServiceUnavailable, "Google OAuth не настроен")
 			return
 		}
-		http.Redirect(w, r, cfg.AuthCodeURL(state, oauth2.AccessTypeOffline), http.StatusFound)
+		_ = a.shared.oauthSet(state, entry, 10*time.Minute)
+		http.Redirect(w, r, cfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "select_account")), http.StatusFound)
 	case "vk":
-		clientID := strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))
-		if clientID == "" {
-			writeError(w, http.StatusServiceUnavailable, "VK OAuth не настроен")
+		authURL, err := vkOAuthAuthorizeURL(state, &entry)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		redirectURI := appBaseURL() + "/api/auth/oauth/vk/callback"
-		q := url.Values{}
-		q.Set("client_id", clientID)
-		q.Set("redirect_uri", redirectURI)
-		q.Set("response_type", "code")
-		q.Set("scope", "email")
-		q.Set("state", state)
-		q.Set("v", "5.131")
-		http.Redirect(w, r, "https://oauth.vk.com/authorize?"+q.Encode(), http.StatusFound)
+		_ = a.shared.oauthSet(state, entry, 10*time.Minute)
+		http.Redirect(w, r, authURL, http.StatusFound)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -767,15 +810,33 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	state := r.URL.Query().Get("state")
-	oauthStateEntry, ok := a.consumeOAuthState(state, provider)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid oauth state")
+	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	pending, pendingOK := a.peekOAuthState(state, provider)
+	linkMode := pendingOK && pending.UserID != ""
+
+	if errCode := strings.TrimSpace(r.URL.Query().Get("error")); errCode != "" {
+		if pendingOK {
+			a.shared.oauthDelete(state)
+		}
+		msg := oauthProviderErrorMessage(provider, errCode, r.URL.Query().Get("error_description"))
+		log.Printf("oauth %s callback provider error: %s %s", provider, errCode, r.URL.Query().Get("error_description"))
+		a.oauthCallbackRedirect(w, r, linkMode, provider, msg)
 		return
 	}
-	code := r.URL.Query().Get("code")
+
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
-		writeError(w, http.StatusBadRequest, "missing oauth code")
+		if pendingOK {
+			a.shared.oauthDelete(state)
+		}
+		log.Printf("oauth %s callback: empty code, state_ok=%v query=%s", provider, pendingOK, r.URL.RawQuery)
+		a.oauthCallbackRedirect(w, r, linkMode, provider, oauthMissingCodeMessage(provider))
+		return
+	}
+
+	oauthStateEntry, ok := a.consumeOAuthState(state, provider)
+	if !ok {
+		a.oauthCallbackRedirect(w, r, linkMode, provider, "Сессия входа истекла. Начните вход заново.")
 		return
 	}
 
@@ -785,39 +846,96 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 	case "google":
 		profile, err = a.fetchGoogleProfile(r.Context(), code)
 	case "vk":
-		profile, err = a.fetchVKProfile(code)
+		deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+		if vkUsesIDProtocol(strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))) && deviceID == "" {
+			a.oauthCallbackRedirect(w, r, linkMode, provider, "VK не вернул device_id. Попробуйте вход снова.")
+			return
+		}
+		profile, err = a.fetchVKProfile(r.Context(), code, deviceID, state, oauthStateEntry)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		log.Printf("oauth %s token exchange failed: %v", provider, err)
+		a.oauthCallbackRedirect(w, r, linkMode, provider, "Не удалось проверить вход. Попробуйте снова или войдите по email.")
 		return
 	}
 	if oauthStateEntry.UserID != "" {
 		user, err := a.linkOAuthToUser(oauthStateEntry.UserID, profile)
 		if err != nil {
-			redirectURL := fmt.Sprintf("%s/?link=%s&status=error&message=%s", appBaseURL(), provider, url.QueryEscape(err.Error()))
-			http.Redirect(w, r, redirectURL, http.StatusFound)
+			a.oauthCallbackRedirect(w, r, true, provider, err.Error())
 			return
 		}
-		redirectURL := fmt.Sprintf("%s/?link=%s&status=success", appBaseURL(), provider)
-		http.Redirect(w, r, redirectURL, http.StatusFound)
 		_ = user
-		return
-	}
-	if !registrationEnabled() {
-		redirectURL := fmt.Sprintf("%s/?oauth=error&message=%s", appBaseURL(), url.QueryEscape("регистрация через соцсети отключена"))
-		http.Redirect(w, r, redirectURL, http.StatusFound)
+		http.Redirect(w, r, fmt.Sprintf("%s/?link=%s&status=success", appBaseURL(), provider), http.StatusFound)
 		return
 	}
 	_, _, token, err := a.loginOrCreateOAuthUser(profile)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		a.oauthCallbackRedirect(w, r, false, provider, err.Error())
 		return
 	}
 	a.setSessionCookie(w, token)
 	http.Redirect(w, r, appBaseURL()+"/?oauth=success", http.StatusFound)
+}
+
+func (a *App) oauthCallbackRedirect(w http.ResponseWriter, r *http.Request, linkMode bool, provider, message string) {
+	if linkMode {
+		http.Redirect(w, r, fmt.Sprintf("%s/?link=%s&status=error&message=%s", appBaseURL(), provider, url.QueryEscape(message)), http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("%s/?oauth=error&message=%s", appBaseURL(), url.QueryEscape(message)), http.StatusFound)
+}
+
+func oauthMissingCodeMessage(provider string) string {
+	switch provider {
+	case "google":
+		return "Google не выдал код входа. Откройте сайт в Chrome или Safari (не во встроенном браузере Telegram). " +
+			"Если в Google Cloud приложение в режиме Testing — добавьте ваш Gmail в OAuth → Test users."
+	case "vk":
+		return "VK не выдал код входа. Попробуйте снова в обычном браузере."
+	default:
+		return "Провайдер не выдал код входа. Попробуйте снова."
+	}
+}
+
+func oauthProviderErrorMessage(provider, errCode, errDesc string) string {
+	errDesc = strings.TrimSpace(errDesc)
+	switch errCode {
+	case "access_denied":
+		if provider == "google" {
+			return "Вход через Google отменён или аккаунт не в списке тестировщиков. " +
+				"В Google Cloud Console → OAuth consent screen добавьте email в Test users или опубликуйте приложение."
+		}
+		return "Вход отменён. Разрешите доступ приложению."
+	case "redirect_uri_mismatch":
+		return "Неверный redirect URI в кабинете провайдера. Для Google укажите: " +
+			appBaseURL() + "/api/auth/oauth/google/callback"
+	case "invalid_scope":
+		return "Неверные scope в настройках OAuth-приложения."
+	case "invalid_request":
+		if provider == "vk" && strings.EqualFold(errDesc, "Security Error") {
+			return "Ошибка VK: устаревший способ входа или неверный redirect URI. " +
+				"В кабинете VK ID (id.vk.com) укажите redirect: " + vkOAuthRedirectURI() +
+				". Если входите из Telegram — откройте сайт в Chrome/Safari."
+		}
+	}
+	if errDesc != "" {
+		return errDesc
+	}
+	return "Ошибка OAuth: " + errCode
+}
+
+func (a *App) peekOAuthState(state, provider string) (oauthState, bool) {
+	if state == "" {
+		return oauthState{}, false
+	}
+	entry, ok := a.shared.oauthGet(state)
+	if !ok || entry.Provider != provider || time.Now().After(entry.ExpiresAt) {
+		return oauthState{}, false
+	}
+	return entry, true
 }
 
 type oauthProfile struct {
@@ -863,6 +981,9 @@ func (a *App) loginOrCreateOAuthUser(profile oauthProfile) (*User, *Merchant, st
 		}
 	}
 	if user == nil {
+		if !oauthLoginEnabled() {
+			return nil, nil, "", errors.New("регистрация через соцсети отключена")
+		}
 		user = &User{
 			ID:        newID(),
 			Role:      "seller",
@@ -878,6 +999,7 @@ func (a *App) loginOrCreateOAuthUser(profile oauthProfile) (*User, *Merchant, st
 	switch profile.Provider {
 	case "google":
 		user.GoogleID = profile.ProviderID
+		user.GoogleEmailLinked = false
 	case "vk":
 		user.VKID = profile.ProviderID
 	case "telegram":
@@ -1012,79 +1134,9 @@ func (a *App) fetchGoogleProfile(ctx context.Context, code string) (oauthProfile
 	}, nil
 }
 
-func (a *App) fetchVKProfile(code string) (oauthProfile, error) {
-	clientID := strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))
-	clientSecret := strings.TrimSpace(os.Getenv("VK_CLIENT_SECRET"))
-	redirectURI := appBaseURL() + "/api/auth/oauth/vk/callback"
-	tokenURL := fmt.Sprintf(
-		"https://oauth.vk.com/access_token?client_id=%s&client_secret=%s&redirect_uri=%s&code=%s",
-		url.QueryEscape(clientID),
-		url.QueryEscape(clientSecret),
-		url.QueryEscape(redirectURI),
-		url.QueryEscape(code),
-	)
-	resp, err := http.Get(tokenURL)
-	if err != nil {
-		return oauthProfile{}, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return oauthProfile{}, err
-	}
-	var tokenResp struct {
-		UserID      int64  `json:"user_id"`
-		Email       string `json:"email"`
-		AccessToken string `json:"access_token"`
-		Error       string `json:"error"`
-		ErrorDesc   string `json:"error_description"`
-	}
-	if err := json.Unmarshal(body, &tokenResp); err != nil {
-		return oauthProfile{}, err
-	}
-	if tokenResp.Error != "" {
-		return oauthProfile{}, fmt.Errorf("vk oauth: %s", tokenResp.ErrorDesc)
-	}
-	userURL := fmt.Sprintf(
-		"https://api.vk.com/method/users.get?user_ids=%d&fields=first_name,last_name&access_token=%s&v=5.131",
-		tokenResp.UserID, url.QueryEscape(tokenResp.AccessToken),
-	)
-	userResp, err := http.Get(userURL)
-	if err != nil {
-		return oauthProfile{}, err
-	}
-	defer userResp.Body.Close()
-	userBody, err := io.ReadAll(userResp.Body)
-	if err != nil {
-		return oauthProfile{}, err
-	}
-	var users struct {
-		Response []struct {
-			FirstName string `json:"first_name"`
-			LastName  string `json:"last_name"`
-		} `json:"response"`
-	}
-	if err := json.Unmarshal(userBody, &users); err != nil {
-		return oauthProfile{}, err
-	}
-	firstName, lastName := "", ""
-	if len(users.Response) > 0 {
-		firstName = users.Response[0].FirstName
-		lastName = users.Response[0].LastName
-	}
-	return oauthProfile{
-		Provider:      "vk",
-		ProviderID:    strconv.FormatInt(tokenResp.UserID, 10),
-		Email:         strings.ToLower(strings.TrimSpace(tokenResp.Email)),
-		EmailVerified: tokenResp.Email != "" && isGmailAddress(tokenResp.Email),
-		FirstName:     firstName,
-		LastName:      lastName,
-	}, nil
-}
-
 func (a *App) consumeOAuthState(state, provider string) (oauthState, bool) {
-	entry, ok := a.shared.oauthGet(state)
-	if !ok || entry.Provider != provider || time.Now().After(entry.ExpiresAt) {
+	entry, ok := a.peekOAuthState(state, provider)
+	if !ok {
 		return oauthState{}, false
 	}
 	a.shared.oauthDelete(state)
@@ -1098,7 +1150,11 @@ func (a *App) requirePlatformReadyUser(w http.ResponseWriter, r *http.Request) (
 		return nil, false
 	}
 	if !userPlatformReady(user) {
-		writeError(w, http.StatusForbidden, "сначала подтвердите Gmail")
+		msg := "сначала подтвердите email"
+		if isAdmin(user) {
+			msg = "аккаунт недоступен"
+		}
+		writeError(w, http.StatusForbidden, msg)
 		return nil, false
 	}
 	return user, true
@@ -1112,7 +1168,7 @@ func userLoginMethodsCount(user *User) int {
 	if user.PasswordHash != "" {
 		count++
 	}
-	if user.GoogleID != "" {
+	if userHasGoogleLogin(user) {
 		count++
 	}
 	if user.VKID != "" {
@@ -1152,6 +1208,7 @@ func (a *App) setOAuthProviderLocked(user *User, profile oauthProfile) error {
 	switch profile.Provider {
 	case "google":
 		user.GoogleID = profile.ProviderID
+		user.GoogleEmailLinked = false
 	case "vk":
 		user.VKID = profile.ProviderID
 	case "telegram":
@@ -1166,7 +1223,7 @@ func (a *App) setOAuthProviderLocked(user *User, profile oauthProfile) error {
 func (a *App) clearOAuthProviderLocked(user *User, provider string) error {
 	switch provider {
 	case "google":
-		if user.GoogleID == "" {
+		if !userHasGoogleLogin(user) {
 			return fmt.Errorf("Google не привязан")
 		}
 	case "vk":
@@ -1186,6 +1243,7 @@ func (a *App) clearOAuthProviderLocked(user *User, provider string) error {
 	switch provider {
 	case "google":
 		user.GoogleID = ""
+		user.GoogleEmailLinked = false
 	case "vk":
 		user.VKID = ""
 	case "telegram":
@@ -1199,7 +1257,7 @@ func wouldHaveLoginMethodAfterUnlink(user *User, provider string) bool {
 	count := userLoginMethodsCount(user)
 	switch provider {
 	case "google":
-		if user.GoogleID != "" {
+		if userHasGoogleLogin(user) {
 			count--
 		}
 	case "vk":
@@ -1224,25 +1282,34 @@ func (a *App) oauthLinkStart(w http.ResponseWriter, r *http.Request, provider st
 		return
 	}
 	switch provider {
-	case "vk":
-		clientID := strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))
-		if clientID == "" {
-			writeError(w, http.StatusServiceUnavailable, "VK OAuth не настроен")
+	case "google":
+		cfg := a.googleOAuthConfig()
+		if strings.TrimSpace(cfg.ClientID) == "" {
+			writeError(w, http.StatusServiceUnavailable, "Google OAuth не настроен")
 			return
 		}
 		state := randomHex(16)
 		_ = a.shared.oauthSet(state, oauthState{Provider: provider, UserID: user.ID, ExpiresAt: time.Now().Add(10 * time.Minute)}, 10*time.Minute)
-		redirectURI := appBaseURL() + "/api/auth/oauth/vk/callback"
-		q := url.Values{}
-		q.Set("client_id", clientID)
-		q.Set("redirect_uri", redirectURI)
-		q.Set("response_type", "code")
-		q.Set("scope", "email")
-		q.Set("state", state)
-		q.Set("v", "5.131")
-		writeJSON(w, http.StatusOK, map[string]string{"url": "https://oauth.vk.com/authorize?" + q.Encode()})
+		writeJSON(w, http.StatusOK, map[string]string{"url": cfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "select_account"))})
+	case "vk":
+		if strings.TrimSpace(os.Getenv("VK_CLIENT_ID")) == "" {
+			writeError(w, http.StatusServiceUnavailable, "VK OAuth не настроен")
+			return
+		}
+		state := oauthStateToken()
+		if !vkUsesIDProtocol(strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))) {
+			state = randomHex(16)
+		}
+		entry := oauthState{Provider: provider, UserID: user.ID, ExpiresAt: time.Now().Add(10 * time.Minute)}
+		authURL, err := vkOAuthAuthorizeURL(state, &entry)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = a.shared.oauthSet(state, entry, 10*time.Minute)
+		writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 	default:
-		writeError(w, http.StatusBadRequest, "привязка доступна только для VK и Telegram")
+		writeError(w, http.StatusBadRequest, "привязка доступна для Google, VK и Telegram")
 	}
 }
 
@@ -1254,7 +1321,10 @@ func (a *App) linkOAuthToUser(userID string, profile oauthProfile) (*User, error
 		return nil, fmt.Errorf("user not found")
 	}
 	if !userPlatformReady(user) {
-		return nil, fmt.Errorf("сначала подтвердите Gmail")
+		if isAdmin(user) {
+			return nil, fmt.Errorf("аккаунт недоступен")
+		}
+		return nil, fmt.Errorf("сначала подтвердите email")
 	}
 	if err := a.setOAuthProviderLocked(user, profile); err != nil {
 		return nil, err
@@ -1450,30 +1520,13 @@ func randomDigits(length int) string {
 }
 
 func (a *App) sendEmail(to, subject, body string) error {
-	host := strings.TrimSpace(os.Getenv("SMTP_HOST"))
-	if host == "" {
+	if strings.TrimSpace(os.Getenv("SMTP_HOST")) == "" {
 		if authDevMode() {
 			log.Printf("DEV EMAIL to=%s subject=%s (SMTP not configured)", to, subject)
 		}
 		return fmt.Errorf("smtp not configured")
 	}
-	port := strings.TrimSpace(os.Getenv("SMTP_PORT"))
-	if port == "" {
-		port = "587"
-	}
-	from := strings.TrimSpace(os.Getenv("SMTP_FROM"))
-	if from == "" {
-		from = "noreply@installment.local"
-	}
-	user := strings.TrimSpace(os.Getenv("SMTP_USER"))
-	pass := os.Getenv("SMTP_PASSWORD")
-	msg := []byte(fmt.Sprintf("To: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s", to, subject, body))
-	addr := host + ":" + port
-	var auth smtp.Auth
-	if user != "" {
-		auth = smtp.PlainAuth("", user, pass, host)
-	}
-	return smtp.SendMail(addr, auth, from, []string{to}, msg)
+	return sendSMTPEmail(to, subject, body)
 }
 
 func (a *App) authAccount(w http.ResponseWriter, r *http.Request, tail []string) {
