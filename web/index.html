@@ -706,25 +706,26 @@
           </section>
 
           <section id="page-payments" class="page">
-            <div class="panel">
-              <div class="panel-head">
-                <h2>Платежи</h2>
-                <span class="pill neutral">Нажмите на платеж</span>
+            <div class="payments-workspace">
+              <div class="panel payments-list-panel">
+                <div class="panel-head">
+                  <h2>Платежи</h2>
+                </div>
+                <label>Поиск<input id="paymentSearch" placeholder="Номер, клиент, сумма, товар…" /></label>
+                <div id="paymentsTable" class="table-wrap"></div>
+                <div id="paymentsPagination" class="contracts-pagination hidden">
+                  <button type="button" id="paymentsPrevPage" class="secondary">Назад</button>
+                  <span id="paymentsPageInfo" class="muted"></span>
+                  <button type="button" id="paymentsNextPage" class="secondary">Вперёд</button>
+                </div>
               </div>
-              <label>Поиск платежа<input id="paymentSearch" placeholder="Номер, договор, клиент, товар, сумма" /></label>
-              <div id="paymentsTable" class="table-wrap"></div>
-              <div id="paymentsPagination" class="contracts-pagination hidden">
-                <button type="button" id="paymentsPrevPage" class="secondary">Назад</button>
-                <span id="paymentsPageInfo" class="muted"></span>
-                <button type="button" id="paymentsNextPage" class="secondary">Вперёд</button>
+              <div class="panel payments-detail-panel">
+                <div class="panel-head">
+                  <h2>Карточка платежа</h2>
+                  <span id="paymentDetailBadge" class="pill neutral">Не выбран</span>
+                </div>
+                <div id="paymentDetailPanel" class="empty">Выберите платёж из списка.</div>
               </div>
-            </div>
-            <div class="panel">
-              <div class="panel-head">
-                <h2>Карточка платежа</h2>
-                <span id="paymentDetailBadge" class="pill neutral">Не выбран</span>
-              </div>
-              <div id="paymentDetailPanel" class="empty">Выберите платеж из списка.</div>
             </div>
           </section>
 

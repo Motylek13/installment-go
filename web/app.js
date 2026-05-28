@@ -5783,17 +5783,21 @@ function renderPaymentsPagination() {
 function renderPayments() {
   const payments = filteredPayments();
   $("paymentsTable").innerHTML = table(
-    ["Номер", "Договор", "Клиент", "Товар", "Сумма", "Дата"],
+    ["Номер", "Клиент", "Сумма", "Дата"],
     payments.map((payment) => {
       const related = paymentRelations(payment);
+      const clientName = related.client
+        ? `${related.client.first_name} ${related.client.last_name}`.trim()
+        : "-";
+      const dateStr = payment.paid_date
+        ? new Date(payment.paid_date).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit" })
+        : "-";
       return [
-      `<button class="link" data-open-payment="${payment.id}">${payment.number}</button>`,
-      shortId(payment.contract_id),
-      related.client ? `${related.client.first_name} ${related.client.last_name}` : "-",
-      related.product?.name || "-",
-      `${money(payment.amount)} ${payment.currency}`,
-      payment.paid_date ? new Date(payment.paid_date).toLocaleString("ru-RU") : "-",
-    ];
+        `<button class="link" data-open-payment="${payment.id}">${payment.number}</button>`,
+        clientName,
+        `<strong>${money(payment.amount)}</strong>`,
+        dateStr,
+      ];
     }),
     "Платежи не найдены.",
   );

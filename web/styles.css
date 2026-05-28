@@ -1060,6 +1060,55 @@ button.item.contract-list-item {
   overflow: auto;
 }
 
+/* ── Payments split layout ─────────────────────────────────── */
+.payments-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.payments-list-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.payments-list-panel .panel-head {
+  margin: 0;
+}
+
+.payments-list-panel .panel-head h2 {
+  margin-bottom: 0;
+}
+
+.payments-list-panel > label {
+  margin: 0;
+}
+
+.payments-list-panel .table-wrap {
+  max-height: clamp(300px, 58vh, 680px);
+  overflow-y: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.payments-list-panel table {
+  font-size: 13px;
+}
+
+.payments-list-panel th,
+.payments-list-panel td {
+  padding: 7px 10px;
+}
+
+.payments-detail-panel {
+  position: sticky;
+  top: max(12px, env(safe-area-inset-top, 0px));
+  max-height: calc(100dvh - 36px);
+  overflow: auto;
+}
+
 .section-gap {
   margin-top: 18px;
 }
@@ -2177,6 +2226,7 @@ th {
 
   .auth-grid,
   .contracts-workspace,
+  .payments-workspace,
   .two {
     grid-template-columns: 1fr;
   }
@@ -2185,9 +2235,15 @@ th {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .contract-side-panel {
+  .contract-side-panel,
+  .payments-detail-panel {
     position: static;
     max-height: none;
+  }
+
+  .payments-list-panel .table-wrap {
+    max-height: none;
+    overflow-y: visible;
   }
 
   .contracts-list-panel .list {
