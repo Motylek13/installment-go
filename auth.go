@@ -193,6 +193,11 @@ func (a *App) authProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	registrationOn := registrationEnabled()
+	if !registrationOn {
+		a.store.mu.RLock()
+		registrationOn = a.store.platformFeaturesLocked().RegistrationOpen
+		a.store.mu.RUnlock()
+	}
 	oauthOn := oauthLoginEnabled()
 	resp := map[string]any{
 		"google":                oauthOn && strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "",

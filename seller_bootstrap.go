@@ -96,6 +96,7 @@ func (a *App) handleSeller(w http.ResponseWriter, r *http.Request, parts []strin
 		"yookassa_settings":   yookassa,
 		"telegram_settings":       telegramBot,
 		"client_reminder_settings": clientReminders,
+		"platform_features":        a.store.platformFeaturesLocked(),
 		"team_access":              a.store.teamAccessPayloadLocked(user, merchant),
 		"investor_overview":   a.store.computeInvestorsOverviewLocked(user, forecastMonths),
 		"monthly_analytics":   a.store.sellerMonthlyAnalyticsLocked(user, 6),

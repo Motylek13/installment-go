@@ -361,6 +361,7 @@ type Store struct {
 	MobileDeviceTokens  map[string]*MobileDeviceToken  `json:"mobile_device_tokens,omitempty"`
 	ClientReminderLogs  map[string]*ClientReminderLog  `json:"client_reminder_logs,omitempty"`
 	EntityAuditLogs     map[string]*EntityAuditEntry   `json:"entity_audit_logs,omitempty"`
+	PlatformFeatures    *PlatformFeatures              `json:"platform_features,omitempty"`
 	indexStale          bool                           `json:"-"`
 }
 
@@ -2445,6 +2446,10 @@ func (a *App) handleAdmin(w http.ResponseWriter, r *http.Request, parts []string
 			"status":      "ok",
 			"duration_ms": time.Since(start).Milliseconds(),
 		})
+		return
+	}
+	if len(parts) == 3 && parts[2] == "features" {
+		a.handleAdminFeatures(w, r, user)
 		return
 	}
 	if len(parts) == 3 && parts[2] == "db-status" && r.Method == http.MethodGet {

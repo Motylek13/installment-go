@@ -318,6 +318,7 @@ const state = {
   supportReportsStatusFilter: "active",
   supportReportsCounts: {},
   selectedSupportReportId: "",
+  platformFeatures: null,
 };
 
 const CONTRACT_WIZARD_STEPS = [
@@ -2210,6 +2211,9 @@ function navigate(page, options = {}) {
   if (page === "accounts" && isAdminUser() && !options.skipDataLoad) {
     refreshAdminData().catch((error) => showToast(error.message, "danger"));
   }
+  if (page === "accounts" && isAdminUser()) {
+    renderPlatformFeatures().catch((error) => showToast(error.message, "danger"));
+  }
   if (page === "supportReports" && isAdminUser() && !options.skipDataLoad) {
     loadSupportReports().catch((error) => showToast(translateApiError(error.message), "danger"));
   }
@@ -2891,6 +2895,7 @@ function applyBootstrapData(boot) {
     yookassaSettings: boot.yookassa_settings || null,
     telegramSettings: boot.telegram_settings || null,
     clientReminderSettings: boot.client_reminder_settings || null,
+    platformFeatures: boot.platform_features || null,
     teamAccess: boot.team_access || null,
     investorOverview: boot.investor_overview || null,
     earnings: boot.earnings || null,
@@ -4123,6 +4128,68 @@ function filterPlatformUsersForAccounts(users, query) {
   const q = String(query || "").trim().toLowerCase();
   if (!q) return users;
   return users.filter((user) => platformUsersSearchHaystack(user).includes(q));
+}
+
+const PLATFORM_FEATURE_LABELS = {
+  registration_open: { label: "Открытая регистрация", hint: "Новые пользователи могут создавать аккаунты самостоятельно" },
+  oauth_enabled: { label: "Вход через OAuth (Google / VK / Telegram)", hint: "Кнопки OAuth на странице входа" },
+  scoring_enabled: { label: "Скоринг", hint: "Раздел скоринга клиентов в меню" },
+  investors_enabled: { label: "Инвесторы", hint: "Раздел инвесторов в меню" },
+  excel_enabled: { label: "Excel-экспорт", hint: "Раздел экспорта в Excel в меню" },
+  cash_enabled: { label: "Касса", hint: "Вкладка «Касса» в разделе Учёт" },
+  cards_enabled: { label: "Учёт карт", hint: "Вкладка «Карты» в разделе Учёт" },
+  deals_enabled: { label: "Маржа по сделкам", hint: "Вкладка «Маржа» в разделе Учёт" },
+};
+
+async function renderPlatformFeatures() {
+  const wrap = $("platformFeaturesList");
+  if (!wrap || !isAdminUser()) return;
+  try {
+    const features = await api("/api/admin/features");
+    state.platformFeatures = features;
+    const keys = Object.keys(PLATFORM_FEATURE_LABELS);
+    wrap.innerHTML = keys.map((key) => {
+      const meta = PLATFORM_FEATURE_LABELS[key];
+      const checked = features[key] ? "checked" : "";
+      return `
+        <div class="item">
+          <div class="item-row">
+            <div>
+              <strong>${escapeHtml(meta.label)}</strong>
+              <p class="muted" style="margin:2px 0 0;font-size:13px">${escapeHtml(meta.hint)}</p>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" data-feature="${key}" ${checked} />
+              <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+      `;
+    }).join("");
+    wrap.querySelectorAll("[data-feature]").forEach((input) => {
+      input.addEventListener("change", async () => {
+        const updated = {};
+        keys.forEach((k) => {
+          const el = wrap.querySelector(`[data-feature="${k}"]`);
+          updated[k] = el ? el.checked : Boolean(features[k]);
+        });
+        try {
+          const result = await api("/api/admin/features", {
+            method: "PATCH",
+            body: JSON.stringify(updated),
+          });
+          state.platformFeatures = result;
+          showToast("Настройки платформы сохранены", "success");
+        } catch (err) {
+          showToast(err.message, "danger");
+          // revert checkbox
+          input.checked = !input.checked;
+        }
+      });
+    });
+  } catch (err) {
+    wrap.innerHTML = `<div class="empty">Не удалось загрузить настройки: ${escapeHtml(err.message)}</div>`;
+  }
 }
 
 function renderAccounts() {
@@ -5863,12 +5930,17 @@ function renderNotificationItems(container, items, emptyText) {
             <span class="muted">К оплате: ${money(notification.amount_due)} · ${notification.due_date}</span>
             ${
               canTeam("remind")
-                ? `<div class="notification-actions">
-              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="sms">SMS</button>
-              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="telegram">Telegram</button>
-              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="whatsapp">WhatsApp</button>
-              <button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="all">Все каналы</button>
-            </div>`
+                ? (() => {
+                    const cfg = state.clientReminderSettings;
+                    const smsOk = cfg?.sms_configured === true;
+                    const tgOk = cfg?.telegram_bot_ready === true;
+                    const btns = [];
+                    if (smsOk) btns.push(`<button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="sms">SMS</button>`);
+                    if (tgOk) btns.push(`<button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="telegram">Telegram</button>`);
+                    btns.push(`<button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="whatsapp">WhatsApp</button>`);
+                    if (smsOk || tgOk) btns.push(`<button type="button" class="secondary" data-remind-schedule="${escapeHtml(notification.schedule_id)}" data-remind-channel="all">Все каналы</button>`);
+                    return btns.length ? `<div class="notification-actions">${btns.join("")}</div>` : "";
+                  })()
                 : ""
             }
             <button type="button" class="secondary linkish" data-open-contract="${notification.contract_id}">Открыть договор</button>
