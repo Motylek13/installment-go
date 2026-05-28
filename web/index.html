@@ -56,37 +56,87 @@
         <nav class="nav" id="nav">
           <div class="nav-group" data-nav-group="operate">
             <span class="nav-group-label">Операции</span>
-            <button data-page="dashboard" data-icon="D" class="active">Дашборд</button>
-            <button data-page="contracts" data-icon="R">Договоры</button>
-            <button data-page="payments" data-icon="P">Платежи</button>
-            <button data-page="notifications" data-icon="N">Уведомления</button>
-            <button data-page="clients" data-icon="C">Клиенты</button>
+            <button data-page="dashboard" data-icon="D" class="active">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              <span class="nav-label">Дашборд</span>
+            </button>
+            <button data-page="contracts" data-icon="R">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h8l4 4v14H5V3z"/><path d="M15 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+              <span class="nav-label">Договоры</span>
+            </button>
+            <button data-page="payments" data-icon="P">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M7 15h3"/></svg>
+              <span class="nav-label">Платежи</span>
+            </button>
+            <button data-page="notifications" data-icon="N">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9z"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+              <span class="nav-label">Уведомления</span>
+            </button>
+            <button data-page="clients" data-icon="C">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/><path d="M21 21v-2a4 4 0 0 0-3-3.87"/></svg>
+              <span class="nav-label">Клиенты</span>
+            </button>
           </div>
           <div class="nav-group" data-nav-group="catalog">
             <span class="nav-group-label">Каталог</span>
-            <button data-page="merchants" data-icon="M">Магазин</button>
-            <button data-page="products" data-icon="T">Товары</button>
-            <button data-page="scoring" data-icon="S">Скоринг</button>
+            <button data-page="merchants" data-icon="M">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h18l-1.5-5h-15z"/><path d="M3 9v11h18V9"/><path d="M9 20v-6h6v6"/></svg>
+              <span class="nav-label">Магазин</span>
+            </button>
+            <button data-page="products" data-icon="T">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg>
+              <span class="nav-label">Товары</span>
+            </button>
+            <button data-page="scoring" data-icon="S">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              <span class="nav-label">Скоринг</span>
+            </button>
           </div>
           <div class="nav-group" data-nav-group="finance">
             <span class="nav-group-label">Финансы</span>
-            <button data-page="investors" data-icon="I">Инвесторы</button>
-            <button data-page="finance" data-icon="F">Учёт</button>
-            <button data-page="excel" data-icon="X">Excel</button>
+            <button data-page="investors" data-icon="I">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+              <span class="nav-label">Инвесторы</span>
+            </button>
+            <button data-page="finance" data-icon="F">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="M7 8h10M7 12h6"/></svg>
+              <span class="nav-label">Учёт</span>
+            </button>
+            <button data-page="excel" data-icon="X">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m8 13 3 4 3-4M11 13v4"/></svg>
+              <span class="nav-label">Excel</span>
+            </button>
           </div>
           <div class="nav-group" data-nav-group="account">
             <span class="nav-group-label">Аккаунт</span>
-            <button data-page="billing" data-icon="B">Тариф</button>
-            <button data-page="settings" data-icon="A">Настройки</button>
-            <button data-page="clientPortal" data-icon="K">Мои рассрочки</button>
-            <button data-page="accounts" data-icon="U" class="hidden">Аккаунты</button>
-            <button data-page="supportReports" data-icon="!" class="hidden">Проблемы</button>
+            <button data-page="billing" data-icon="B">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
+              <span class="nav-label">Тариф</span>
+            </button>
+            <button data-page="settings" data-icon="A">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span class="nav-label">Настройки</span>
+            </button>
+            <button data-page="clientPortal" data-icon="K">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="nav-label">Мои рассрочки</span>
+            </button>
+            <button data-page="accounts" data-icon="U" class="hidden">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span class="nav-label">Аккаунты</span>
+            </button>
+            <button data-page="supportReports" data-icon="!" class="hidden">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <span class="nav-label">Проблемы</span>
+            </button>
           </div>
         </nav>
         <div class="sidebar-footer">
           <span id="apiStatus" class="pill neutral">API</span>
           <small>Данные сохраняются в Docker volume `data`.</small>
-          <button id="toggleSidebarBtn" class="sidebar-toggle" type="button" aria-label="Свернуть меню">‹</button>
+          <button id="toggleSidebarBtn" class="sidebar-toggle" type="button" aria-label="Свернуть меню">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
         </div>
       </aside>
 
