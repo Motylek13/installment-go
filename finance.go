@@ -57,19 +57,20 @@ type DealAnalyticsRow struct {
 }
 
 func (a *App) handleFinance(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
-	if len(parts) < 2 {
+	// parts = ["api", "finance", <sub>, ...]
+	if len(parts) < 3 {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	switch parts[1] {
+	switch parts[2] {
 	case "cash":
-		a.handleFinanceCash(w, r, parts[2:], user)
+		a.handleFinanceCash(w, r, parts[3:], user)
 	case "cards":
-		a.handleFinanceCards(w, r, parts[2:], user)
+		a.handleFinanceCards(w, r, parts[3:], user)
 	case "deals":
-		a.handleFinanceDeals(w, r, parts[2:], user)
+		a.handleFinanceDeals(w, r, parts[3:], user)
 	case "messages":
-		a.handleFinanceMessages(w, r, parts[2:], user)
+		a.handleFinanceMessages(w, r, parts[3:], user)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
