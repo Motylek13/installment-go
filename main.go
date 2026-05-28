@@ -438,10 +438,12 @@ func main() {
 		store.AuthSessions = map[string]*AuthSession{}
 	}
 	app.ensureBootstrapAdmin()
+	app.bootstrapDemo()
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	app.startBackgroundWorkers(ctx)
+	app.startDemoResetWorker(ctx)
 
 	addr := getenv("ADDR", ":8080")
 	log.Printf("installment service listening on %s (APP_ENV=%s)", addr, appEnv())

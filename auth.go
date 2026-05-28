@@ -498,6 +498,10 @@ func (a *App) authEmail(w http.ResponseWriter, r *http.Request, action string) {
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		if isDemoAccount(user) {
+			writeError(w, http.StatusForbidden, "смена email недоступна для демо-аккаунта")
+			return
+		}
 		var req struct {
 			Email string `json:"email"`
 		}
@@ -626,7 +630,7 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 		}
 		var devCode string
 		var sendErr error
-		if user != nil && user.PasswordHash != "" {
+		if user != nil && user.PasswordHash != "" && !isDemoAccount(user) {
 			devCode, sendErr = a.issueAuthCodeLocked(user.ID, email, "password_reset")
 		}
 		_ = a.store.saveLocked()
@@ -692,6 +696,10 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 		user, err := a.requireUser(r)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		if isDemoAccount(user) {
+			writeError(w, http.StatusForbidden, "смена пароля недоступна для демо-аккаунта")
 			return
 		}
 		var req struct {
@@ -1567,6 +1575,10 @@ func readAccountPasswordField(r *http.Request) string {
 }
 
 func (a *App) authAccountDeactivate(w http.ResponseWriter, r *http.Request, user *User) {
+	if isDemoAccount(user) {
+		writeError(w, http.StatusForbidden, "деактивация недоступна для демо-аккаунта")
+		return
+	}
 	password := readAccountPasswordField(r)
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
@@ -1618,6 +1630,10 @@ func (a *App) authAccountActivate(w http.ResponseWriter, r *http.Request, user *
 }
 
 func (a *App) authAccountDelete(w http.ResponseWriter, r *http.Request, user *User) {
+	if isDemoAccount(user) {
+		writeError(w, http.StatusForbidden, "удаление аккаунта недоступно для демо-аккаунта")
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
