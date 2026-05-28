@@ -494,7 +494,7 @@ function contractMarkupPercentOnCost(contract, product) {
 /** Кол. «Рассрочка» (57): себестоимость + наценка %; не завышать product.price / взнос+тело. */
 function contractSellingPrice(contract, product) {
   const down = numberOrZero(contract?.down_payment);
-  const installment = numberOrZero(contract.total_amount);
+  const installment = numberOrZero(contract?.total_amount);
   const price = numberOrZero(product?.price);
   const cost = contractCostPrice(product);
   const fromDeal = down > 0 && installment > 0 ? down + installment : 0;
@@ -5851,7 +5851,8 @@ function openPaymentDetail(id) {
 }
 
 function renderPaymentDetail() {
-  const payment = state.payments.find((item) => item.id === state.selectedPaymentId);
+  const allPayments = [...(state.paymentsListPage || []), ...(state.payments || [])];
+  const payment = allPayments.find((item) => item.id === state.selectedPaymentId);
   const badge = $("paymentDetailBadge");
   const panel = $("paymentDetailPanel");
   if (!payment) {
@@ -5885,7 +5886,7 @@ function renderPaymentDetail() {
             ? `<p>Себестоимость: ${money(product.cost)} ${product?.currency || "RUB"}</p>`
             : ""
         }
-        <p>Рассрочка: ${money(contractSellingPrice(contract, product))} ${product?.currency || "RUB"}</p></div>
+        ${contract ? `<p>Рассрочка: ${money(contractSellingPrice(contract, product))} ${product?.currency || "RUB"}</p>` : ""}</div>
       <div class="item"><strong>Продавец</strong><p>${merchant?.name || "-"}</p></div>
       <div class="item"><strong>Инвестор</strong><p>${investor?.name || "Без инвестора"}</p></div>
     </div>
