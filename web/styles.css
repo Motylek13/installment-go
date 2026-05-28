@@ -1,8 +1,8 @@
 :root {
   --bg: #eef2f8;
   --panel: #ffffff;
-  --text: #142033;
-  --muted: #667085;
+  --text: #1d2939;
+  --muted: #7a8499;
   --line: #dce3ee;
   --primary: #315efb;
   --primary-weak: #edf2ff;
@@ -44,8 +44,9 @@ button {
   background: var(--primary);
   color: #fff;
   cursor: pointer;
-  font-weight: 800;
+  font-weight: 600;
   padding: 11px 14px;
+  transition: filter 0.15s ease;
 }
 
 button:hover {
@@ -399,7 +400,7 @@ body.sidebar-collapsed .sidebar-footer {
 .eyebrow {
   margin: 0 0 6px;
   font-size: 12px;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
@@ -421,6 +422,7 @@ h1 {
 h2 {
   margin-bottom: 16px;
   font-size: 20px;
+  font-weight: 600;
 }
 
 .account {
@@ -485,7 +487,7 @@ h2 {
   border-radius: 14px;
   background: #fff;
   padding: 10px 12px;
-  font-weight: 800;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -502,17 +504,18 @@ h2 {
 }
 
 .oauth-providers {
-  margin-top: 18px;
+  margin-top: 20px;
 }
 
 .oauth-divider {
   text-align: center;
-  margin: 0 0 12px;
+  margin: 0 0 14px;
+  font-size: 13px;
 }
 
 .oauth-buttons {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 10px;
 }
 
@@ -520,23 +523,38 @@ h2 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 120px;
-  padding: 10px 16px;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 18px;
   border-radius: 12px;
-  border: 1px solid var(--line);
+  border: 1.5px solid var(--line);
   background: #fff;
   color: var(--text);
   text-decoration: none;
-  font-weight: 600;
+  font-weight: 500;
+  font-size: 15px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.oauth-btn:hover {
+  border-color: #b0bbcc;
+  box-shadow: 0 4px 12px rgba(20, 32, 51, 0.08);
+  transform: translateY(-1px);
+}
+
+.oauth-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
 }
 
 .oauth-btn.google {
-  border-color: #4285f4;
-  color: #4285f4;
+  border-color: #dce3ee;
+  color: #3c4043;
 }
 
 .oauth-btn.vk {
-  border-color: #0077ff;
+  border-color: #dce3ee;
   color: #0077ff;
 }
 
@@ -3729,5 +3747,136 @@ body:has(#page-contractCreate.page.active) .support-report-fab {
   margin-top: 16px;
   padding: 12px 0 max(12px, env(safe-area-inset-bottom, 0px));
   background: linear-gradient(to top, var(--panel) 78%, transparent);
+}
+
+/* ── Payment modal ─────────────────────────────────────────── */
+.pay-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(16, 24, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fade-in 0.15s ease;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+.pay-modal {
+  background: #fff;
+  border-radius: 20px;
+  box-shadow: 0 24px 60px rgba(16, 24, 40, 0.22);
+  padding: 28px 28px 24px;
+  width: 100%;
+  max-width: 420px;
+  animation: slide-up 0.18s ease;
+}
+
+@keyframes slide-up {
+  from { transform: translateY(12px); opacity: 0; }
+  to   { transform: translateY(0);    opacity: 1; }
+}
+
+.pay-modal h3 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.pay-modal .pay-modal-sub {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.pay-modal .pay-modal-input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  font-size: 18px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.15s ease;
+  margin-bottom: 8px;
+}
+
+.pay-modal .pay-modal-input:focus {
+  border-color: var(--primary);
+}
+
+.pay-modal .pay-modal-hint {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 20px;
+  text-align: center;
+}
+
+.pay-modal .pay-modal-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.pay-modal .pay-modal-actions button {
+  flex: 1;
+  padding: 12px;
+}
+
+.pay-modal .pay-modal-actions .pay-modal-cancel {
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+
+/* overpayment mode modal */
+.pay-mode-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.pay-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+  text-align: left;
+  background: #fff;
+  width: 100%;
+  color: var(--text);
+  font-weight: 400;
+}
+
+.pay-mode-option:hover {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+}
+
+.pay-mode-option .pay-mode-icon {
+  font-size: 22px;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+
+.pay-mode-option strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.pay-mode-option span {
+  font-size: 13px;
+  color: var(--muted);
 }
 

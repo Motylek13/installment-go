@@ -5893,7 +5893,8 @@ function renderNotificationItems(container, items, emptyText) {
       try {
         const res = await sendClientReminder(scheduleId, channels);
         const lines = (res.results || []).map((row) => `${row.channel}: ${row.status}${row.error ? ` (${row.error})` : ""}`);
-        if (res.whatsapp_url) window.open(res.whatsapp_url, "_blank", "noopener,noreferrer");
+        if (res.whatsapp_url && channels.includes("whatsapp")) window.open(res.whatsapp_url, "_blank", "noopener,noreferrer");
+        if (res.telegram_url && channels.includes("telegram")) window.open(res.telegram_url, "_blank", "noopener,noreferrer");
         showToast(lines.join(" · ") || "Отправлено", "success");
       } catch (error) {
         showToast(translateApiError(error.message), "danger");
@@ -6071,7 +6072,7 @@ function renderContractDetail() {
         <p>Паспорт: ${client?.passport || "-"}</p>
         <p>Адрес: ${client?.address || client?.registration_address || "-"}</p>
         <div class="account">
-          ${client?.phone ? `<a class="pill success" href="tel:${client.phone}">Позвонить</a><a class="pill success" href="https://wa.me/${client.phone.replace(/\\D/g, "")}" target="_blank">WhatsApp</a>` : ""}
+          ${client?.phone ? `<a class="pill success" href="tel:${client.phone}">Позвонить</a><a class="pill success" href="https://wa.me/${client.phone.replace(/\\D/g, "")}" target="_blank" rel="noopener">WhatsApp</a><a class="pill success" href="https://t.me/+${client.phone.replace(/\\D/g, "")}" target="_blank" rel="noopener">Telegram</a>` : ""}
           ${client?.email ? `<a class="pill neutral" href="mailto:${client.email}">Email</a>` : ""}
         </div>
       </div>
@@ -6447,6 +6448,14 @@ async function loadContractMessages(contractId, inCard) {
   } else if (waOpen) {
     waOpen.classList.add("hidden");
   }
+  const tgOpen = $("telegramOpenLink");
+  if (tgOpen && client?.phone) {
+    const phone = client.phone.replace(/\D/g, "");
+    tgOpen.href = `https://t.me/+${phone}`;
+    tgOpen.classList.remove("hidden");
+  } else if (tgOpen) {
+    tgOpen.classList.add("hidden");
+  }
 }
 
 function copyText(text) {
@@ -6455,6 +6464,117 @@ function copyText(text) {
     () => showToast("Скопировано", "success"),
     () => showToast("Не удалось скопировать", "danger"),
   );
+}
+
+function showPayInputModal(scheduleId, defaultAmount) {
+  const fmt = (v) => (v / 100).toFixed(2).replace(".", ",");
+  const defaultRubles = (defaultAmount / 100).toFixed(2);
+
+  const overlay = document.createElement("div");
+  overlay.className = "pay-modal-overlay";
+  overlay.innerHTML = `
+    <div class="pay-modal" role="dialog" aria-modal="true">
+      <h3>Принять оплату</h3>
+      <p class="pay-modal-sub">Введите сумму, полученную от клиента</p>
+      <input class="pay-modal-input" type="number" min="0" step="0.01"
+             value="${defaultRubles}" inputmode="decimal" />
+      <p class="pay-modal-hint">По графику: ${fmt(defaultAmount)} ₽ · можно ввести больше</p>
+      <div class="pay-modal-actions">
+        <button type="button" class="pay-modal-cancel">Отмена</button>
+        <button type="button" class="pay-modal-confirm">Продолжить</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const input = overlay.querySelector(".pay-modal-input");
+  const confirmBtn = overlay.querySelector(".pay-modal-confirm");
+  const cancelBtn = overlay.querySelector(".pay-modal-cancel");
+
+  requestAnimationFrame(() => { input.focus(); input.select(); });
+
+  const close = () => overlay.remove();
+
+  cancelBtn.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+
+  confirmBtn.addEventListener("click", () => {
+    const rubles = parseFloat(input.value.replace(",", "."));
+    if (!rubles || rubles <= 0) return;
+    const amount = Math.round(rubles * 100);
+    close();
+    if (amount > defaultAmount) {
+      showPayModeModal(scheduleId, amount);
+    } else {
+      submitPayment(scheduleId, amount, "next_month");
+    }
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") confirmBtn.click();
+    if (e.key === "Escape") close();
+  });
+}
+
+function showPayModeModal(scheduleId, amount) {
+  const overlay = document.createElement("div");
+  overlay.className = "pay-modal-overlay";
+  overlay.innerHTML = `
+    <div class="pay-modal" role="dialog" aria-modal="true">
+      <h3>Переплата</h3>
+      <p class="pay-modal-sub">Клиент платит больше ежемесячного платежа. Как применить остаток?</p>
+      <div class="pay-mode-options">
+        <button type="button" class="pay-mode-option" data-mode="next_month">
+          <span class="pay-mode-icon">📅</span>
+          <div>
+            <strong>Зачислить на следующий месяц</strong>
+            <span>Следующий платёж уменьшится на сумму переплаты</span>
+          </div>
+        </button>
+        <button type="button" class="pay-mode-option" data-mode="reduce_term">
+          <span class="pay-mode-icon">⚡</span>
+          <div>
+            <strong>Сократить срок договора</strong>
+            <span>Закрыть следующие месяцы вперёд, уменьшив срок рассрочки</span>
+          </div>
+        </button>
+      </div>
+      <div class="pay-modal-actions">
+        <button type="button" class="pay-modal-cancel">Отмена</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const close = () => overlay.remove();
+  overlay.querySelector(".pay-modal-cancel").addEventListener("click", close);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+
+  overlay.querySelectorAll(".pay-mode-option").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      close();
+      submitPayment(scheduleId, amount, btn.dataset.mode);
+    });
+  });
+}
+
+async function submitPayment(scheduleId, amount, overpaymentMode) {
+  try {
+    await api("/api/payments", {
+      method: "POST",
+      body: JSON.stringify({
+        contract_id: state.selectedContractId,
+        schedule_id: scheduleId,
+        amount,
+        method: "manual",
+        overpayment_mode: overpaymentMode,
+      }),
+    });
+    showToast("Платеж записан", "success");
+    await refreshAll();
+  } catch (error) {
+    showToast(`Ошибка: ${error.message}`, "danger");
+  }
 }
 
 function printContractDetail() {
@@ -6558,22 +6678,8 @@ async function renderSchedule() {
     </table>
   `;
   document.querySelectorAll("[data-pay]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      const amount = Number(prompt("Сумма платежа. Можно ввести больше текущего месяца, остаток уйдет на следующие месяцы.", button.dataset.amount) || "0");
-      if (!amount) return;
-      const mode = confirm("OK: зачислить переплату на следующий месяц. Cancel: сократить срок, закрывая будущие месяцы.") ? "next_month" : "reduce_term";
-      await api("/api/payments", {
-        method: "POST",
-        body: JSON.stringify({
-          contract_id: state.selectedContractId,
-          schedule_id: button.dataset.pay,
-          amount,
-          method: "manual",
-          overpayment_mode: mode,
-        }),
-      });
-      showToast("Платеж записан", "success");
-      await refreshAll();
+    button.addEventListener("click", () => {
+      showPayInputModal(button.dataset.pay, Number(button.dataset.amount) || 0);
     });
   });
 }
