@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html class="light" lang="ru"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>InstallmentGo — Дашборд</title>
+<script src="head.js"></script>
+</head>
+<body class="flex overflow-hidden" data-page="dashboard" data-title="Дашборд">
+<div id="sidebar-root"></div>
+<main id="main-root" class="ml-[280px] w-[calc(100%-280px)] h-screen overflow-y-auto bg-surface-container-low">
+
+  <!-- Toolbar -->
+  <div class="px-lg py-md flex items-center justify-between" data-rise>
+    <div class="bg-white border border-outline-variant rounded-lg px-4 py-2 flex items-center gap-8 cursor-pointer hover:border-primary transition-all group">
+      <div class="flex flex-col"><span class="text-[10px] text-outline font-bold uppercase">Период</span><span class="text-body-md font-bold text-on-surface">Текущий месяц</span></div>
+      <span class="material-symbols-outlined text-outline group-hover:text-primary">expand_more</span>
+    </div>
+    <div class="flex items-center gap-2">
+      <button class="bg-white border border-outline-variant px-md py-sm rounded-lg text-on-surface font-bold text-body-md hover:bg-surface-container transition-all active:scale-95">Настроить</button>
+      <button class="bg-on-surface text-white px-md py-sm rounded-lg font-bold text-body-md hover:brightness-125 shadow-sm transition-all active:scale-95">Сохранить</button>
+    </div>
+  </div>
+
+  <div class="px-lg pb-xl space-y-6">
+    <!-- KPI grid: 5 per row -->
+    <div class="grid grid-cols-5 gap-3" data-rise>
+      <!-- KPI card template -->
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Получено</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">805 850 ₽</h3>
+        <p class="text-[11px] font-bold text-emerald-600 tabular-nums mt-0.5">+166 598 ₽ (+26%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Ваш заработок</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">49 023 ₽</h3>
+        <p class="text-[11px] font-bold text-emerald-600 tabular-nums mt-0.5">+7 683 ₽ (+19%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Доход инвесторов</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">30 776 ₽</h3>
+        <p class="text-[11px] font-bold text-emerald-600 tabular-nums mt-0.5">+9 066 ₽ (+42%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Доход всего</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">79 799 ₽</h3>
+        <p class="text-[11px] font-bold text-emerald-600 tabular-nums mt-0.5">+16 749 ₽ (+27%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Вложено инвесторами</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">1 015 928 ₽</h3>
+        <p class="text-[11px] font-bold text-red-600 tabular-nums mt-0.5">−527 976 ₽ (−34%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Пеня</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">0 ₽</h3>
+        <p class="text-[11px] font-bold text-[#6B7280] tabular-nums mt-0.5">без изменений</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Платежи</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">72</h3>
+        <p class="text-[11px] font-bold text-emerald-600 tabular-nums mt-0.5">+18 (+33%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Просрочки</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">0</h3>
+        <p class="text-[11px] font-bold text-emerald-600 tabular-nums mt-0.5">−9 (−100%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Новые договоры</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">15</h3>
+        <p class="text-[11px] font-bold text-red-600 tabular-nums mt-0.5">−6 (−29%)</p>
+      </div>
+      <div class="bg-white rounded-lg border border-outline-variant shadow-sm hover:shadow-md transition-shadow py-3 px-4">
+        <p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Новые клиенты</p>
+        <h3 class="font-bold text-on-surface text-[20px] leading-tight tabular-nums">0</h3>
+        <p class="text-[11px] font-bold text-red-600 tabular-nums mt-0.5">−10 (−100%)</p>
+      </div>
+    </div>
+
+    <!-- Charts -->
+    <div class="grid grid-cols-2 gap-gutter" data-rise>
+      <div class="bg-white p-lg rounded-xl border border-outline-variant">
+        <div class="flex items-center justify-between mb-lg"><h4 class="font-headline-md text-on-surface">Доход по месяцам</h4><span class="material-symbols-outlined text-outline">more_horiz</span></div>
+        <div class="h-56">
+          <svg class="w-full h-full" preserveAspectRatio="none" viewBox="0 0 400 150">
+            <defs><linearGradient id="g1" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#1f5eff" stop-opacity="0.18"/><stop offset="100%" stop-color="#1f5eff" stop-opacity="0"/></linearGradient></defs>
+            <path d="M0,150 L0,120 C40,110 80,140 120,100 C160,60 200,110 240,80 C280,50 320,70 360,30 L400,10 L400,150 Z" fill="url(#g1)"/>
+            <path d="M0,120 C40,110 80,140 120,100 C160,60 200,110 240,80 C280,50 320,70 360,30 L400,10" fill="none" stroke="#1f5eff" stroke-width="3" stroke-linecap="round"/>
+          </svg>
+        </div>
+      </div>
+      <div class="bg-white p-lg rounded-xl border border-outline-variant">
+        <div class="flex items-center justify-between mb-lg"><h4 class="font-headline-md text-on-surface">Получено по месяцам</h4><span class="material-symbols-outlined text-outline">more_horiz</span></div>
+        <div class="h-56 flex items-end justify-around gap-3 px-2">
+          <div class="w-full bg-primary-container/80 rounded-t" style="height:35%"></div>
+          <div class="w-full bg-primary-container/80 rounded-t" style="height:50%"></div>
+          <div class="w-full bg-primary-container/80 rounded-t" style="height:62%"></div>
+          <div class="w-full bg-primary-container/80 rounded-t" style="height:78%"></div>
+          <div class="w-full bg-primary-container rounded-t" style="height:96%"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lower -->
+    <div class="grid grid-cols-12 gap-gutter" data-rise>
+      <div class="col-span-5 bg-white rounded-xl border border-outline-variant overflow-hidden">
+        <div class="flex border-b border-outline-variant">
+          <button class="flex-1 py-4 text-body-md font-bold text-primary border-b-2 border-primary bg-primary/5">Сегодня</button>
+          <button class="flex-1 py-4 text-body-md font-bold text-outline hover:text-on-surface transition-all">За 3 дня</button>
+          <button class="flex-1 py-4 text-body-md font-bold text-outline hover:text-on-surface transition-all">Просрочка</button>
+        </div>
+        <div class="p-lg flex flex-col items-center justify-center py-12 text-center">
+          <div class="w-16 h-16 rounded-full bg-surface-container flex items-center justify-center mb-4"><span class="material-symbols-outlined text-outline text-[32px]">event_busy</span></div>
+          <p class="text-body-lg font-bold text-on-surface">Операций не найдено</p>
+          <p class="text-body-sm text-outline">На выбранный период запланированных платежей нет.</p>
+        </div>
+      </div>
+      <div class="col-span-7 bg-white rounded-xl border border-outline-variant overflow-hidden">
+        <div class="px-lg py-md border-b border-outline-variant flex items-center justify-between"><h4 class="font-headline-md text-on-surface">Последние договоры</h4><button class="text-primary font-bold text-body-sm hover:underline">Все договоры</button></div>
+        <table class="w-full text-left">
+          <thead><tr class="bg-surface-container-low border-b border-outline-variant">
+            <th class="px-lg py-3 text-[10px] font-bold text-outline uppercase tracking-wider">Номер</th>
+            <th class="px-lg py-3 text-[10px] font-bold text-outline uppercase tracking-wider">Клиент</th>
+            <th class="px-lg py-3 text-[10px] font-bold text-outline uppercase tracking-wider text-right">Сумма</th>
+            <th class="px-lg py-3 text-[10px] font-bold text-outline uppercase tracking-wider text-right">Статус</th>
+          </tr></thead>
+          <tbody class="divide-y divide-outline-variant">
+            <tr class="hover:bg-surface-container transition-all"><td class="px-lg py-4 font-bold">R-240612-7A</td><td class="px-lg py-4">Алексей Иванов</td><td class="px-lg py-4 text-right font-bold tabular-nums">42 000 ₽</td><td class="px-lg py-4 text-right"><span class="inline-flex px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">Активен</span></td></tr>
+            <tr class="hover:bg-surface-container transition-all"><td class="px-lg py-4 font-bold">R-240611-3C</td><td class="px-lg py-4">Марина Светлова</td><td class="px-lg py-4 text-right font-bold tabular-nums">18 500 ₽</td><td class="px-lg py-4 text-right"><span class="inline-flex px-2 py-1 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold uppercase">Просрочка</span></td></tr>
+            <tr class="hover:bg-surface-container transition-all"><td class="px-lg py-4 font-bold">R-240610-9F</td><td class="px-lg py-4">Дмитрий Петров</td><td class="px-lg py-4 text-right font-bold tabular-nums">112 000 ₽</td><td class="px-lg py-4 text-right"><span class="inline-flex px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">Активен</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="layout.js"></script>
+</body></html>

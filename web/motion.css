@@ -1,0 +1,415 @@
+/* motion.css — слой «v2»: motion-дизайн поверх текущего UI.
+ * Принципы из framer-motion (адаптированы на нативный CSS): motion как
+ * коммуникация, длительности 150–400мс, spring-easing, stagger, micro-interactions.
+ * ВСЁ под body.motion-v2 — при выключении возвращается исходный дизайн (v1).
+ */
+
+/* ── Переходы страниц ── */
+@keyframes m-page-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: none; }
+}
+body.motion-v2 .page.active {
+  animation: m-page-in 0.38s cubic-bezier(0.25, 0.1, 0.25, 1) both;
+}
+
+/* ── Stagger-появление блоков (JS проставляет --m-i) ── */
+@keyframes m-rise {
+  from { opacity: 0; transform: translateY(18px) scale(0.992); }
+  to   { opacity: 1; transform: none; }
+}
+body.motion-v2 .m-rise {
+  animation: m-rise 0.5s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  animation-delay: calc(var(--m-i, 0) * 55ms);
+}
+
+/* ── Кнопки: тактильный отклик (spring-ощущение) ── */
+body.motion-v2 button {
+  transition: transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.18s ease, filter 0.15s ease, background 0.18s ease;
+}
+body.motion-v2 button:hover { transform: translateY(-1px); }
+body.motion-v2 button:active { transform: scale(0.97); }
+body.motion-v2 button.link:hover,
+body.motion-v2 button.link:active { transform: none; }
+
+/* ── Панели и карточки: подъём при наведении ── */
+body.motion-v2 .panel {
+  transition: box-shadow 0.25s cubic-bezier(0.25, 0.1, 0.25, 1), transform 0.25s;
+}
+body.motion-v2 .investor-stat-card,
+body.motion-v2 .db-widget,
+body.motion-v2 .comparison-card,
+body.motion-v2 .catalog-card {
+  transition: transform 0.2s cubic-bezier(0.25, 0.1, 0.25, 1),
+    box-shadow 0.2s ease, border-color 0.2s ease;
+}
+body.motion-v2 .investor-stat-card:hover,
+body.motion-v2 .metric:hover,
+body.motion-v2 .comparison-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 28px rgba(20, 32, 51, 0.12);
+}
+
+/* ── Списки: мягкий ховер строк ── */
+body.motion-v2 .list .item,
+body.motion-v2 .table-wrap tr,
+body.motion-v2 a.item {
+  transition: transform 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+body.motion-v2 .list .item:hover,
+body.motion-v2 a.item:hover { transform: translateX(2px); }
+
+/* ── Сайдбар: слайд пунктов + поп иконок ── */
+body.motion-v2 .nav button {
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+body.motion-v2 .nav button:hover { transform: translateX(3px); }
+body.motion-v2 .nav-icon { transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.18s ease; }
+body.motion-v2 .nav button:hover .nav-icon { transform: scale(1.14); }
+body.motion-v2 .nav button.active .nav-icon { transform: scale(1.06); }
+
+/* ── Модалки / оверлеи / панели ── */
+@keyframes m-overlay-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes m-pop-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.97); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes m-slide-in-right {
+  from { opacity: 0; transform: translateX(28px); }
+  to   { opacity: 1; transform: none; }
+}
+body.motion-v2 .pay-modal-overlay,
+body.motion-v2 .db-modal-overlay,
+body.motion-v2 .trial-welcome { animation: m-overlay-in 0.2s ease both; }
+body.motion-v2 .pay-modal,
+body.motion-v2 .db-modal,
+body.motion-v2 .trial-welcome-card { animation: m-pop-in 0.32s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+body.motion-v2 .db-inspector { animation: m-slide-in-right 0.28s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+
+/* ── Тосты ── */
+body.motion-v2 .toast,
+body.motion-v2 #toastContainer > *,
+body.motion-v2 .toast-item { animation: m-pop-in 0.3s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+
+/* ── Пиллы статусов: лёгкий «дышащий» вход ── */
+body.motion-v2 .pill { transition: transform 0.15s ease; }
+
+/* ── Scroll-reveal (JS навешивает .m-scroll → .m-in) ── */
+body.motion-v2 .m-scroll {
+  opacity: 0; transform: translateY(26px);
+  transition: opacity 0.55s ease, transform 0.55s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+body.motion-v2 .m-scroll.m-in { opacity: 1; transform: none; }
+
+/* ── Переключатель верхней панели (бейдж v2) ── */
+.motion-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 700; color: var(--primary);
+  background: var(--primary-weak); border-radius: 999px; padding: 2px 8px;
+}
+
+/* ── Уважение к prefers-reduced-motion ── */
+@media (prefers-reduced-motion: reduce) {
+  body.motion-v2 *,
+  body.motion-v2 .page.active,
+  body.motion-v2 .m-rise {
+    animation: none !important;
+    transition: none !important;
+  }
+  body.motion-v2 .m-scroll { opacity: 1; transform: none; }
+}
+
+/* ============================================================
+   V2 ВИЗУАЛЬНЫЙ РЕДИЗАЙН (под body.motion-v2)
+   Кнопки, поля, панели, карточки, пиллы, сайдбар, таблицы.
+   ============================================================ */
+
+/* — фон приложения: нейтрально-серый (без синевы и тепла) — */
+body.motion-v2 {
+  --m-radius: 16px;
+  background: #e8eaee;
+}
+
+/* — Кнопки (премиальный стиль: чёткие состояния, фокус-кольца, без «громкого» свечения) — */
+body.motion-v2 button {
+  border-radius: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  padding: 11px 16px;
+}
+
+/* Primary — «чернильная» (ink) кнопка: смело, премиально, без фиолетового.
+   Верхний блик + слоистая тень дают глубину, как у Linear/Vercel. */
+body.motion-v2 button:not(.secondary):not(.link):not(.password-toggle):not(.topbar-icon-btn):not(.danger):not(.db-wcard):not(.palette-chip):not(.ops-tab):not([data-page]):not([data-go]):not([data-open-contract]):not([data-act]) {
+  color: #fff;
+  background: linear-gradient(180deg, #2b2b36 0%, #16161d 100%);
+  border: 1px solid #0c0c12;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    0 6px 16px rgba(0, 0, 0, 0.16);
+}
+body.motion-v2 button:not(.secondary):not(.link):not(.password-toggle):not(.topbar-icon-btn):not(.danger):not(.db-wcard):not(.palette-chip):not(.ops-tab):not([data-page]):not([data-go]):not([data-open-contract]):not([data-act]):hover {
+  background: linear-gradient(180deg, #34343f 0%, #1d1d26 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 2px 4px rgba(0, 0, 0, 0.24),
+    0 10px 24px rgba(0, 0, 0, 0.2);
+}
+body.motion-v2 button:not(.secondary):not(.link):not(.password-toggle):not(.topbar-icon-btn):not(.danger):not(.db-wcard):not(.palette-chip):not(.ops-tab):not([data-page]):not([data-go]):not([data-open-contract]):not([data-act]):active {
+  background: linear-gradient(180deg, #1d1d26 0%, #101015 100%);
+}
+
+/* Secondary — чистый «ghost»: белый фон, аккуратная рамка */
+body.motion-v2 button.secondary {
+  background: #fff;
+  color: #3f3f5a;
+  border: 1px solid #e2e6ef;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.05);
+}
+body.motion-v2 button.secondary:hover {
+  background: #f7f8fc;
+  border-color: #cfd6e4;
+  color: #2b2b45;
+}
+
+/* Danger — сдержанный красный, отделён семантикой */
+body.motion-v2 button.danger {
+  background: #fff;
+  color: #dc2626;
+  border: 1px solid #f3c9c9;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.05);
+}
+body.motion-v2 button.danger:hover { background: #fef2f2; border-color: #f0b4b4; }
+
+/* Link — текстовая, без объёма */
+body.motion-v2 button.link {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: #1f5eff;
+  font-weight: 600;
+  padding: 8px 8px;
+}
+body.motion-v2 button.link:hover { color: #1746c8; text-decoration: underline; text-underline-offset: 3px; }
+
+/* Фокус-кольцо для всех кнопок (доступность, приоритет №1 скилла) */
+body.motion-v2 button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px #fff, 0 0 0 5px rgba(31, 94, 255, 0.6);
+}
+
+/* Disabled — явно неактивна */
+body.motion-v2 button:disabled,
+body.motion-v2 button[disabled] {
+  opacity: 0.45;
+  filter: grayscale(0.2);
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none !important;
+}
+
+body.motion-v2 .pill { border-radius: 999px; font-weight: 800; }
+
+/* — Иконочные кнопки топбара — */
+body.motion-v2 .topbar-icon-btn {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+  transition: transform 0.15s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.18s, border-color 0.18s;
+}
+body.motion-v2 .topbar-icon-btn:hover { border-color: #c2d2ff; box-shadow: 0 6px 16px rgba(20,32,51,0.1); }
+
+/* — Поля ввода — */
+body.motion-v2 input,
+body.motion-v2 select,
+body.motion-v2 textarea {
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  padding: 12px 14px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+body.motion-v2 input:focus,
+body.motion-v2 select:focus,
+body.motion-v2 textarea:focus {
+  outline: none;
+  border-color: #1f5eff;
+  box-shadow: 0 0 0 4px rgba(31, 94, 255, 0.16);
+}
+body.motion-v2 input:hover:not(:focus),
+body.motion-v2 select:hover:not(:focus) { border-color: #c2cee0; }
+
+/* — Панели и карточки — */
+body.motion-v2 .panel {
+  border-radius: 20px;
+  border: 1px solid rgba(220, 227, 238, 0.8);
+  box-shadow: 0 1px 2px rgba(20, 32, 51, 0.04), 0 10px 30px rgba(20, 32, 51, 0.06);
+}
+body.motion-v2 .panel:hover { box-shadow: 0 2px 4px rgba(20, 32, 51, 0.05), 0 16px 40px rgba(20, 32, 51, 0.09); }
+
+body.motion-v2 .investor-stat-card,
+body.motion-v2 .db-widget,
+body.motion-v2 .comparison-card {
+  border-radius: 16px;
+  border: 1px solid rgba(220, 227, 238, 0.9);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(20, 32, 51, 0.05);
+}
+body.motion-v2 .investor-stat-card strong,
+body.motion-v2 .db-kpi { letter-spacing: -0.02em; }
+
+/* — Сайдбар: нейтральный графит (без синевы), под ink-кнопки — */
+body.motion-v2 .sidebar { background: linear-gradient(180deg, #1e1e24 0%, #141418 100%); }
+body.motion-v2 .nav button.active {
+  background: linear-gradient(90deg, rgba(255,255,255,0.14), rgba(255,255,255,0.05));
+  color: #fff;
+}
+body.motion-v2 .nav button.active::before { background: #fff; box-shadow: 0 0 10px rgba(255,255,255,0.5); }
+body.motion-v2 .brand-mark { box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
+
+/* — Списки/таблицы — */
+body.motion-v2 .list .item,
+body.motion-v2 a.item {
+  border-radius: 14px;
+}
+body.motion-v2 .list .item:hover,
+body.motion-v2 a.item:hover { background: #f5f8ff; box-shadow: 0 4px 14px rgba(20,32,51,0.06); }
+body.motion-v2 .table-wrap table thead th { background: #f6f9fe; }
+body.motion-v2 .table-wrap tbody tr:hover { background: #f5f8ff; }
+
+/* — Модалки/панели-инспекторы — */
+body.motion-v2 .pay-modal,
+body.motion-v2 .db-modal {
+  border-radius: 22px;
+  box-shadow: 0 30px 80px rgba(15, 23, 42, 0.35);
+}
+body.motion-v2 .db-inspector { border-radius: 22px 0 0 22px; }
+
+/* — Топбар-чип аккаунта — */
+body.motion-v2 .account-info,
+body.motion-v2 .account-toolbar > .account-info { border-radius: 999px; }
+
+/* — Dashboard builder виджеты — */
+body.motion-v2 .db-widget { box-shadow: 0 1px 3px rgba(20,32,51,0.05), 0 8px 22px rgba(20,32,51,0.05); }
+body.motion-v2 .db-toolbar { border-radius: 18px 18px 0 0; }
+
+/* ============================================================
+   V2 «EDITORIAL FINTECH» — типографика и атмосфера
+   (frontend-design: отличительные шрифты, committed-фон, табличные цифры)
+   ============================================================ */
+
+/* Отличительная пара: Unbounded (дисплей) + Onest (текст), обе с кириллицей */
+body.motion-v2 {
+  font-family: 'Onest', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-feature-settings: 'tnum' 0;
+}
+
+/* Заголовки и крупные акценты — Unbounded, плотный трекинг */
+body.motion-v2 h1,
+body.motion-v2 h2,
+body.motion-v2 .topbar-leading > div h1,
+body.motion-v2 .auth-pitch-title,
+body.motion-v2 .db-title,
+body.motion-v2 .brand strong {
+  font-family: 'Unbounded', 'Onest', sans-serif;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+body.motion-v2 .eyebrow {
+  font-family: 'Unbounded', sans-serif;
+  letter-spacing: 0.18em;
+  font-weight: 600;
+}
+
+/* Табличные цифры везде, где есть числа (критично для финтеха) */
+body.motion-v2 .investor-stat-card strong,
+body.motion-v2 .db-kpi,
+body.motion-v2 .metric strong,
+body.motion-v2 .comparison-card strong,
+body.motion-v2 .db-table td,
+body.motion-v2 table td,
+body.motion-v2 .amount,
+body.motion-v2 [data-amount] {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.01em;
+}
+
+/* Нейтрально-серый canvas (без синевы): белые карточки «парят» на светло-сером,
+   как в Linear/Vercel — чисто сочетается с тёмно-серыми (ink) кнопками. */
+body.motion-v2 .main {
+  background-color: #f3f4f6;
+  background-image:
+    linear-gradient(rgba(17, 24, 39, 0.02) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(17, 24, 39, 0.02) 1px, transparent 1px);
+  background-size: 28px 28px, 28px 28px;
+}
+
+/* Панели — чистый белый, чёткий контраст на сером */
+body.motion-v2 .panel { background: #ffffff; }
+body.motion-v2 .investor-stat-card,
+body.motion-v2 .metric {
+  background: #ffffff;
+}
+
+/* KPI-число крупнее и характернее */
+body.motion-v2 .investor-stat-card strong,
+body.motion-v2 .metric strong,
+body.motion-v2 .db-kpi {
+  font-size: clamp(17px, 1.7vw, 21px);
+  font-weight: 700;
+}
+
+/* Eyebrow-акцент — кобальт вместо градиента (frontend-design: без фиолетового-на-белом) */
+body.motion-v2 .eyebrow {
+  background: none;
+  -webkit-text-fill-color: initial;
+  color: #1f5eff;
+}
+
+/* ============================================================
+   V2 — мобильная оптимизация (телефоны/планшеты)
+   ============================================================ */
+@media (max-width: 768px) {
+  /* Компактные отступы контента */
+  body.motion-v2 .db-grid { padding: 12px; gap: 10px; }
+  body.motion-v2 .db-toolbar { flex-wrap: wrap; gap: 8px; padding: 12px; }
+  body.motion-v2 .db-toolbar-actions { flex-wrap: wrap; }
+
+  /* Тулбар билдера — кнопки и селекты тянутся на всю ширину */
+  body.motion-v2 .db-period-label,
+  body.motion-v2 .db-select { width: 100%; }
+  body.motion-v2 .db-period-label select,
+  body.motion-v2 .db-select { min-height: 44px; }
+
+  /* KPI компактнее на телефоне */
+  body.motion-v2 .db-kpi { font-size: clamp(16px, 5vw, 20px); }
+  body.motion-v2 .db-widget { padding: 12px; }
+  body.motion-v2 .db-widget-head { font-size: 11px; }
+
+  /* Модалка добавления виджета — почти на весь экран */
+  body.motion-v2 .db-modal { width: 96vw; max-height: 90vh; border-radius: 18px; padding: 16px; }
+  body.motion-v2 .db-wcatalog { grid-template-columns: repeat(2, 1fr); }
+
+  /* Инспектор виджета — выезжает снизу на всю ширину */
+  body.motion-v2 .db-inspector {
+    width: 100vw; height: auto; max-height: 85vh; top: auto; bottom: 0; right: 0;
+    border-radius: 18px 18px 0 0; border-left: none; border-top: 1px solid var(--line);
+  }
+
+  /* Кнопки и интерактив — тач-цели ≥44px */
+  body.motion-v2 button { min-height: 44px; }
+  body.motion-v2 .nav button { min-height: 44px; }
+
+  /* Cross-filter чип переносится */
+  body.motion-v2 .db-crossfilter { flex-wrap: wrap; }
+
+  /* Тёмный сайдбар-drawer: занимает почти всю ширину для удобства */
+  body.motion-v2 .panel { border-radius: 16px; }
+}
+
+/* Очень узкие экраны: карточки занимают весь ряд внутри builder */
+@media (max-width: 480px) {
+  body.motion-v2 .db-modal-overlay { padding: 0; align-items: flex-end; }
+  body.motion-v2 .db-modal { width: 100vw; max-height: 92vh; border-radius: 18px 18px 0 0; }
+  body.motion-v2 .earnings-summary-grid { grid-template-columns: 1fr; }
+}

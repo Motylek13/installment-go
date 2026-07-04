@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html class="light" lang="ru"><head>
+<meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>InstallmentGo — Договоры</title>
+<script src="head.js"></script>
+</head>
+<body class="flex overflow-hidden" data-page="contracts" data-title="Договоры">
+<div id="sidebar-root"></div>
+<main id="main-root" class="ml-[280px] w-[calc(100%-280px)] h-screen overflow-y-auto bg-surface-container-low">
+  <div class="px-lg py-md flex items-center justify-between" data-rise>
+    <p class="text-on-surface-variant text-body-md">Выберите договор из списка, чтобы открыть карточку.</p>
+    <button class="bg-on-surface text-white px-md py-sm rounded-lg font-bold text-body-md hover:brightness-125 shadow-sm transition-all active:scale-95 flex items-center gap-2"><span class="material-symbols-outlined text-[18px]">add</span>Новый договор</button>
+  </div>
+
+  <div class="px-lg pb-xl grid grid-cols-12 gap-gutter" data-rise>
+    <!-- List -->
+    <div class="col-span-5 bg-white rounded-xl border border-outline-variant overflow-hidden flex flex-col">
+      <div class="p-md border-b border-outline-variant">
+        <div class="relative">
+          <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline text-[20px]">search</span>
+          <input class="w-full pl-10 pr-3 py-2.5 rounded-lg border-outline-variant bg-surface-container-low text-body-md focus:border-primary focus:ring-2 focus:ring-primary/20" placeholder="Номер, клиент, товар, телефон"/>
+        </div>
+      </div>
+      <div class="divide-y divide-outline-variant overflow-y-auto">
+        <button class="w-full text-left px-md py-3 bg-primary/5 border-l-2 border-primary">
+          <div class="flex items-center justify-between"><span class="font-bold tabular-nums">R-240612-7A</span><span class="inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">Активен</span></div>
+          <div class="text-body-sm text-on-surface-variant">Алексей Иванов · iPhone 15 Pro</div>
+          <div class="text-[11px] text-outline tabular-nums mt-0.5">Остаток 31 500 ₽ из 42 000 ₽</div>
+        </button>
+        <button class="w-full text-left px-md py-3 hover:bg-surface-container transition-all">
+          <div class="flex items-center justify-between"><span class="font-bold tabular-nums">R-240611-3C</span><span class="inline-flex px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold uppercase">Просрочка</span></div>
+          <div class="text-body-sm text-on-surface-variant">Марина Светлова · MacBook Air</div>
+          <div class="text-[11px] text-outline tabular-nums mt-0.5">Остаток 18 500 ₽ из 149 990 ₽</div>
+        </button>
+        <button class="w-full text-left px-md py-3 hover:bg-surface-container transition-all">
+          <div class="flex items-center justify-between"><span class="font-bold tabular-nums">R-240610-9F</span><span class="inline-flex px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-[10px] font-bold uppercase">Завершён</span></div>
+          <div class="text-body-sm text-on-surface-variant">Дмитрий Петров · Телевизор LG</div>
+          <div class="text-[11px] text-outline tabular-nums mt-0.5">Остаток 0 ₽ из 112 000 ₽</div>
+        </button>
+      </div>
+    </div>
+
+    <!-- Detail -->
+    <div class="col-span-7 bg-white rounded-xl border border-outline-variant p-lg">
+      <div class="flex items-start justify-between mb-lg">
+        <div>
+          <div class="flex items-center gap-3"><h3 class="font-unbounded text-headline-lg text-on-surface tabular-nums">R-240612-7A</h3><span class="inline-flex px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">Активен</span></div>
+          <p class="text-on-surface-variant text-body-md mt-1">Алексей Иванов · +7 916 777 00 17</p>
+        </div>
+        <button class="bg-on-surface text-white px-md py-sm rounded-lg font-bold text-body-md hover:brightness-125 shadow-sm transition-all active:scale-95">Принять оплату</button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-3 mb-lg">
+        <div class="bg-surface-container-low rounded-lg p-3"><p class="text-[10px] text-outline font-bold uppercase">Товар</p><p class="font-bold text-on-surface">iPhone 15 Pro 256 ГБ</p></div>
+        <div class="bg-surface-container-low rounded-lg p-3"><p class="text-[10px] text-outline font-bold uppercase">Сумма договора</p><p class="font-bold text-on-surface tabular-nums">42 000 ₽</p></div>
+        <div class="bg-surface-container-low rounded-lg p-3"><p class="text-[10px] text-outline font-bold uppercase">Платёж/мес</p><p class="font-bold text-on-surface tabular-nums">7 000 ₽</p></div>
+      </div>
+
+      <div class="mb-2 flex items-center justify-between text-body-sm"><span class="text-on-surface-variant font-bold">Прогресс выплат</span><span class="tabular-nums text-on-surface font-bold">25% · 10 500 ₽ из 42 000 ₽</span></div>
+      <div class="h-2 rounded-full bg-surface-container mb-lg overflow-hidden"><div class="h-full bg-primary-container rounded-full" style="width:25%"></div></div>
+
+      <h4 class="font-headline-md text-on-surface mb-3">График платежей</h4>
+      <table class="w-full text-left">
+        <thead><tr class="border-b border-outline-variant"><th class="py-2 text-[10px] font-bold text-outline uppercase">Дата</th><th class="py-2 text-[10px] font-bold text-outline uppercase text-right">Сумма</th><th class="py-2 text-[10px] font-bold text-outline uppercase text-right">Статус</th></tr></thead>
+        <tbody class="divide-y divide-outline-variant">
+          <tr><td class="py-2.5 tabular-nums">12.06.2026</td><td class="py-2.5 text-right tabular-nums font-bold">7 000 ₽</td><td class="py-2.5 text-right"><span class="text-emerald-600 text-body-sm font-bold">Оплачен</span></td></tr>
+          <tr><td class="py-2.5 tabular-nums">12.07.2026</td><td class="py-2.5 text-right tabular-nums font-bold">7 000 ₽</td><td class="py-2.5 text-right"><span class="text-emerald-600 text-body-sm font-bold">Оплачен</span></td></tr>
+          <tr><td class="py-2.5 tabular-nums">12.08.2026</td><td class="py-2.5 text-right tabular-nums font-bold">7 000 ₽</td><td class="py-2.5 text-right"><span class="text-outline text-body-sm font-bold">Ожидается</span></td></tr>
+          <tr><td class="py-2.5 tabular-nums">12.09.2026</td><td class="py-2.5 text-right tabular-nums font-bold">7 000 ₽</td><td class="py-2.5 text-right"><span class="text-outline text-body-sm font-bold">Ожидается</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</main>
+<script src="layout.js"></script>
+</body></html>

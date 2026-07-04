@@ -4,7 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Installment Go</title>
-    <link rel="stylesheet" href="/styles.css?v=87" />
+    <link rel="stylesheet" href="/styles.css?v=90" />
+    <link rel="stylesheet" href="/motion.css?v=8" />
+    <link rel="stylesheet" href="/fonts.css?v=1" />
     <script>
       (function () {
         try {
@@ -190,71 +192,166 @@
           </div>
         </header>
 
-        <section id="authGate" class="auth-grid">
-          <div class="panel hero">
-            <p class="eyebrow">Старт</p>
-            <h2>Вход</h2>
-            <p class="muted">Клиенты — регистрация ниже. Продавцы входят по приглашению от администратора.</p>
-          </div>
-          <div class="panel">
-            <form id="loginForm" class="form" autocomplete="off">
-              <label>Email<input name="email" type="email" autocomplete="off" required /></label>
-              <label>Пароль
-                <span class="password-field">
-                  <input name="password" type="password" autocomplete="off" required />
-                  <button type="button" class="password-toggle" data-toggle-password>Показать</button>
-                </span>
-              </label>
-              <label id="loginMfaField" class="hidden">Код 2FA<input name="mfa_code" inputmode="numeric" autocomplete="one-time-code" /></label>
-              <button type="submit" id="loginSubmitBtn">Войти</button>
-              <p id="loginFormMessage" class="login-form-message hidden" role="alert" aria-live="polite"></p>
-              <button type="button" id="showForgotPassword" class="link">Забыли пароль?</button>
-              <button type="button" id="showClientRegister" class="link">Регистрация клиента</button>
-            </form>
-            <form id="clientRegisterForm" class="form hidden">
-              <p class="muted">Полный кабинет: все рассрочки и отзывы продавцам. По ссылке от продавца можно смотреть рассрочки без регистрации.</p>
-              <label>Email<input name="email" type="email" required /></label>
-              <label>Пароль
-                <span class="password-field">
-                  <input name="password" type="password" minlength="6" required />
-                  <button type="button" class="password-toggle" data-toggle-password>Показать</button>
-                </span>
-              </label>
-              <div class="grid two">
-                <label>Имя<input name="first_name" required /></label>
-                <label>Фамилия<input name="last_name" required /></label>
+        <section id="authGate" class="auth-gate">
+
+          <!-- ══ LEFT: marketing panel ══ -->
+          <div class="auth-marketing">
+            <div class="auth-marketing-inner">
+
+              <div class="auth-brand">
+                <div class="auth-brand-icon">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20"/></svg>
+                </div>
+                <span class="auth-brand-name">InstallmentGo</span>
               </div>
-              <label>Телефон<input name="phone" placeholder="+7..." /></label>
-              <button type="submit">Зарегистрироваться</button>
-              <button type="button" id="backToLoginFromClient" class="link">Уже есть аккаунт — войти</button>
-            </form>
-            <form id="forgotPasswordForm" class="form hidden">
-              <p class="muted">Введите Gmail — мы отправим код для сброса пароля.</p>
-              <label>Gmail<input name="email" type="email" placeholder="you@gmail.com" required /></label>
-              <button>Отправить код</button>
-              <button type="button" id="backToLogin" class="link">Назад ко входу</button>
-            </form>
-            <form id="resetPasswordForm" class="form hidden">
-              <label>Gmail<input name="email" type="email" placeholder="you@gmail.com" required /></label>
-              <label>Код из письма<input name="code" inputmode="numeric" pattern="[0-9]{6}" required /></label>
-              <label>Новый пароль
-                <span class="password-field">
-                  <input name="new_password" type="password" minlength="6" required />
-                  <button type="button" class="password-toggle" data-toggle-password>Показать</button>
-                </span>
-              </label>
-              <button>Сбросить пароль</button>
-              <button type="button" id="backToForgot" class="link">Отправить код заново</button>
-            </form>
-            <div id="oauthProviders" class="oauth-providers hidden">
-              <p class="muted oauth-divider">или войти через</p>
-              <div class="oauth-buttons">
-                <a id="oauthGoogle" class="oauth-btn google hidden" href="/api/auth/oauth/google/start"><svg class="oauth-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>Google</a>
-                <a id="oauthVK" class="oauth-btn vk hidden" href="/api/auth/oauth/vk/start"><svg class="oauth-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M15.684 0H8.316C1.592 0 0 1.592 0 8.316v7.368C0 22.408 1.592 24 8.316 24h7.368C22.408 24 24 22.408 24 15.684V8.316C24 1.592 22.408 0 15.684 0zm3.692 17.123h-1.744c-.66 0-.864-.525-2.05-1.727-1.033-1-1.49-1.135-1.744-1.135-.356 0-.458.102-.458.593v1.575c0 .424-.135.678-1.253.678-1.846 0-3.896-1.118-5.335-3.202C4.624 10.857 4.03 8.57 4.03 8.096c0-.254.102-.491.593-.491h1.744c.44 0 .61.203.78.677.863 2.49 2.303 4.675 2.896 4.675.22 0 .322-.102.322-.66V9.721c-.068-1.186-.695-1.287-.695-1.71 0-.203.17-.407.44-.407h2.744c.372 0 .508.203.508.643v3.473c0 .372.17.508.271.508.22 0 .407-.136.813-.542 1.253-1.406 2.151-3.574 2.151-3.574.119-.254.322-.491.762-.491h1.744c.525 0 .643.27.525.643-.22 1.017-2.354 4.031-2.354 4.031-.186.305-.254.44 0 .78.186.254.796.779 1.203 1.253.745.847 1.32 1.558 1.473 2.05.17.49-.085.745-.576.745z" fill="#0077FF"/></svg>VK</a>
-                <div id="oauthTelegramWrap" class="hidden"></div>
+
+              <div class="auth-pitch">
+                <h1 class="auth-pitch-title">Умный учёт<br>рассрочек</h1>
+                <p class="auth-pitch-sub">Профессиональный инструмент для управления договорами, клиентами и платежами — всё в одном кабинете.</p>
               </div>
+
+              <ul class="auth-feature-list">
+                <li>
+                  <span class="af-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+                  </span>
+                  <div>
+                    <strong>Договоры рассрочки</strong>
+                    <span>Создание, редактирование и полный учёт договоров с клиентами</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="af-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  </span>
+                  <div>
+                    <strong>База клиентов</strong>
+                    <span>Полная история покупок, контактная информация и уровень надёжности</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="af-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                  </span>
+                  <div>
+                    <strong>Контроль платежей</strong>
+                    <span>Отслеживайте поступления, просрочки и остатки долга в реальном времени</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="af-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                  </span>
+                  <div>
+                    <strong>Аналитика и отчёты</strong>
+                    <span>Финансовые показатели, статистика продаж и оборот по периодам</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="af-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+                  </span>
+                  <div>
+                    <strong>Учёт инвесторов</strong>
+                    <span>Прозрачный учёт привлечённых средств и начисление доходности</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="af-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                  </span>
+                  <div>
+                    <strong>Авто-напоминания</strong>
+                    <span>Уведомления клиентам через SMS, Telegram и WhatsApp о предстоящих платежах</span>
+                  </div>
+                </li>
+              </ul>
+
+              <div class="auth-marketing-footer">
+                <p>Платформа предназначена для продавцов товаров в рассрочку. Продавцы регистрируются по приглашению администратора. Клиенты могут создать аккаунт самостоятельно.</p>
+                <p class="auth-terms-note">Используя сервис, вы принимаете условия обработки персональных данных и соглашаетесь с правилами платформы.</p>
+              </div>
+
             </div>
           </div>
+
+          <!-- ══ RIGHT: forms panel ══ -->
+          <div class="auth-forms-col">
+            <div class="auth-forms-card">
+
+              <div class="auth-forms-header" id="authFormsHeader">
+                <h2>Вход в аккаунт</h2>
+                <p class="muted">Введите данные вашего аккаунта</p>
+              </div>
+
+              <form id="loginForm" class="form" autocomplete="off">
+                <label>Email<input name="email" type="email" autocomplete="off" required /></label>
+                <label>Пароль
+                  <span class="password-field">
+                    <input name="password" type="password" autocomplete="off" required />
+                    <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                  </span>
+                </label>
+                <label id="loginMfaField" class="hidden">Код 2FA<input name="mfa_code" inputmode="numeric" autocomplete="one-time-code" /></label>
+                <button type="submit" id="loginSubmitBtn">Войти</button>
+                <p id="loginFormMessage" class="login-form-message hidden" role="alert" aria-live="polite"></p>
+                <div class="auth-links-row">
+                  <button type="button" id="showForgotPassword" class="link">Забыли пароль?</button>
+                  <button type="button" id="showClientRegister" class="link">Регистрация клиента</button>
+                </div>
+              </form>
+
+              <form id="clientRegisterForm" class="form hidden">
+                <p class="muted small">Получите полный доступ к своим рассрочкам. По ссылке от продавца можно смотреть рассрочки и без регистрации.</p>
+                <label>Email<input name="email" type="email" required /></label>
+                <label>Пароль
+                  <span class="password-field">
+                    <input name="password" type="password" minlength="10" required />
+                    <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                  </span>
+                  <span class="field-hint">Минимум 10 символов: заглавные, строчные буквы и цифра.</span>
+                </label>
+                <div class="grid two">
+                  <label>Имя<input name="first_name" required /></label>
+                  <label>Фамилия<input name="last_name" required /></label>
+                </div>
+                <label>Телефон<input name="phone" placeholder="+7..." /></label>
+                <button type="submit">Зарегистрироваться</button>
+                <button type="button" id="backToLoginFromClient" class="link">Уже есть аккаунт — войти</button>
+              </form>
+
+              <form id="forgotPasswordForm" class="form hidden">
+                <p class="muted small">Введите Gmail — мы отправим код для сброса пароля.</p>
+                <label>Gmail<input name="email" type="email" placeholder="you@gmail.com" required /></label>
+                <button>Отправить код</button>
+                <button type="button" id="backToLogin" class="link">Назад ко входу</button>
+              </form>
+
+              <form id="resetPasswordForm" class="form hidden">
+                <label>Gmail<input name="email" type="email" placeholder="you@gmail.com" required /></label>
+                <label>Код из письма<input name="code" inputmode="numeric" pattern="[0-9]{6}" required /></label>
+                <label>Новый пароль
+                  <span class="password-field">
+                    <input name="new_password" type="password" minlength="10" required />
+                    <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                  </span>
+                </label>
+                <button>Сбросить пароль</button>
+                <button type="button" id="backToForgot" class="link">Отправить код заново</button>
+              </form>
+
+              <div id="oauthProviders" class="oauth-providers hidden">
+                <p class="muted oauth-divider">или войти через</p>
+                <div class="oauth-buttons">
+                  <a id="oauthGoogle" class="oauth-btn google hidden" href="/api/auth/oauth/google/start"><svg class="oauth-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>Google</a>
+                  <a id="oauthVK" class="oauth-btn vk hidden" href="/api/auth/oauth/vk/start"><svg class="oauth-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M15.684 0H8.316C1.592 0 0 1.592 0 8.316v7.368C0 22.408 1.592 24 8.316 24h7.368C22.408 24 24 22.408 24 15.684V8.316C24 1.592 22.408 0 15.684 0zm3.692 17.123h-1.744c-.66 0-.864-.525-2.05-1.727-1.033-1-1.49-1.135-1.744-1.135-.356 0-.458.102-.458.593v1.575c0 .424-.135.678-1.253.678-1.846 0-3.896-1.118-5.335-3.202C4.624 10.857 4.03 8.57 4.03 8.096c0-.254.102-.491.593-.491h1.744c.44 0 .61.203.78.677.863 2.49 2.303 4.675 2.896 4.675.22 0 .322-.102.322-.66V9.721c-.068-1.186-.695-1.287-.695-1.71 0-.203.17-.407.44-.407h2.744c.372 0 .508.203.508.643v3.473c0 .372.17.508.271.508.22 0 .407-.136.813-.542 1.253-1.406 2.151-3.574 2.151-3.574.119-.254.322-.491.762-.491h1.744c.525 0 .643.27.525.643-.22 1.017-2.354 4.031-2.354 4.031-.186.305-.254.44 0 .78.186.254.796.779 1.203 1.253.745.847 1.32 1.558 1.473 2.05.17.49-.085.745-.576.745z" fill="#0077FF"/></svg>VK</a>
+                  <div id="oauthTelegramWrap" class="hidden"></div>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
         </section>
 
         <section id="emailGate" class="auth-grid hidden">
@@ -282,6 +379,46 @@
           </div>
         </section>
 
+        <!-- Страница принятия приглашения (открывается по ссылке из письма) -->
+        <section id="inviteGate" class="auth-gate hidden">
+          <div class="auth-marketing">
+            <div class="auth-marketing-inner">
+              <div class="auth-brand">
+                <div class="auth-brand-icon">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20"/></svg>
+                </div>
+                <span class="auth-brand-name">InstallmentGo</span>
+              </div>
+              <div class="auth-pitch">
+                <h1 class="auth-pitch-title">Добро<br>пожаловать!</h1>
+                <p class="auth-pitch-sub">Для вас создан аккаунт в системе учёта рассрочек. Установите пароль, чтобы начать работу.</p>
+              </div>
+            </div>
+          </div>
+          <div class="auth-forms-col">
+            <div class="auth-forms-card">
+              <div class="auth-forms-header">
+                <h2>Активация аккаунта</h2>
+                <p class="muted">Придумайте пароль для входа</p>
+              </div>
+              <form id="acceptInviteForm" class="form">
+                <label>Новый пароль
+                  <span class="password-field">
+                    <input name="password" type="password" minlength="10" required autocomplete="new-password" />
+                    <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                  </span>
+                  <span class="field-hint">Минимум 10 символов: заглавные, строчные буквы и цифра.</span>
+                </label>
+                <label>Повторите пароль
+                  <input name="password2" type="password" minlength="10" required autocomplete="new-password" />
+                </label>
+                <button type="submit">Активировать аккаунт</button>
+                <p id="acceptInviteMessage" class="login-form-message hidden" role="alert"></p>
+              </form>
+            </div>
+          </div>
+        </section>
+
         <section id="appContent" class="hidden">
           <section id="page-dashboard" class="page active">
             <div id="onboardingPanel" class="panel onboarding-panel hidden">
@@ -292,73 +429,10 @@
               <p class="muted">Пройдите шаги — после этого откроются все разделы меню.</p>
               <ul id="onboardingChecklist" class="onboarding-checklist"></ul>
             </div>
-            <div id="metrics" class="investor-stats-grid dashboard-metrics"></div>
-            <div class="panel earnings-summary-panel">
-              <div class="panel-head">
-                <h2>Заработок</h2>
-                <p class="muted">Начисления по факту оплаченных платежей · разбивка по месяцам</p>
-              </div>
-              <div class="grid two earnings-summary-grid">
-                <div id="sellerEarningsPanel" class="earnings-block"></div>
-                <div id="investorsEarningsOverviewPanel" class="earnings-block"></div>
-              </div>
-            </div>
-            <div class="panel dashboard-analytics">
-              <div class="panel-head">
-                <div>
-                  <h2>Аналитика по месяцам</h2>
-                  <p class="muted">Сравнение выбранного месяца с предыдущим и динамика по ключевым показателям.</p>
-                </div>
-                <label class="compact-label">Месяц
-                  <select id="dashboardMonth"></select>
-                </label>
-              </div>
-              <div id="dashboardComparison" class="comparison-grid"></div>
-              <div class="analytics-grid">
-                <div>
-                  <h3>Динамика за 6 месяцев</h3>
-                  <div id="dashboardTrend" class="bar-chart"></div>
-                </div>
-                <div>
-                  <h3>Структура дохода</h3>
-                  <div id="dashboardBreakdown" class="breakdown"></div>
-                </div>
-              </div>
-            </div>
-            <div class="panel ops-panel">
-              <div class="panel-head">
-                <h2>Операции на сегодня</h2>
-                <button class="link" data-go="notifications">Все уведомления</button>
-              </div>
-              <p class="muted">Как в Excel: «Сегодня», «За 3 дня», «Неплательщики» — быстрый список кому звонить.</p>
-              <div class="ops-tabs" role="tablist">
-                <button type="button" class="ops-tab active" data-ops-filter="today">Сегодня</button>
-                <button type="button" class="ops-tab" data-ops-filter="upcoming">За 3 дня</button>
-                <button type="button" class="ops-tab" data-ops-filter="overdue">Просрочка</button>
-              </div>
-              <div id="dashboardOpsList" class="list"></div>
-            </div>
-            <div class="grid two">
-              <div class="panel">
-                <div class="panel-head">
-                  <h2>Последние договоры</h2>
-                  <button class="link" data-go="contracts">Все договоры</button>
-                </div>
-                <div id="recentContracts" class="list"></div>
-              </div>
-              <div class="panel">
-                <div class="panel-head">
-                  <h2>Быстрый сценарий</h2>
-                </div>
-                <ol class="steps">
-                  <li>Настройте свой магазин.</li>
-                  <li>Добавьте товар с условиями рассрочки.</li>
-                  <li>Найдите клиента в общей базе или добавьте нового.</li>
-                  <li>Создайте договор, примите оплату и оставьте отзыв.</li>
-                  <li>Импортируйте базу из Excel «Расул» на странице Excel.</li>
-                </ol>
-              </div>
-            </div>
+            <!-- Главный дашборд — полноценный конструктор: ВСЕ блоки (KPI, графики,
+                 заработок, операции, договоры) — отдельные виджеты, которые можно
+                 двигать, удалять, добавлять и тянуть за угол. -->
+            <div id="sellerDashboard" class="panel db-panel"></div>
           </section>
 
           <section id="page-clients" class="page">
@@ -415,6 +489,7 @@
           </section>
 
           <section id="page-investors" class="page">
+            <div id="investorsDashboard" class="panel db-panel"></div>
             <div class="panel investor-overview-panel">
               <div class="panel-head">
                 <h2>Статистика и прогноз</h2>
@@ -941,7 +1016,12 @@
                 <h2>В общую базу клиентов</h2>
               </div>
               <p class="muted">После подтверждения клиент доступен всем продавцам в поиске; до этого он только у продавца-заявителя.</p>
+              <label style="margin-bottom:10px;display:block">
+                Поиск
+                <input id="globalClientSearch" type="search" placeholder="Имя, телефон, email…" autocomplete="off" />
+              </label>
               <div id="globalClientModeration" class="list empty">Нет заявок.</div>
+              <div id="globalClientPagination" class="pagination hidden"></div>
             </div>
             <div class="grid two">
               <div class="panel">
@@ -949,12 +1029,14 @@
                 <p class="muted">Продавцы, покупатели и другие администраторы создаются здесь.</p>
                 <form id="createAccountForm" class="form">
                   <label>Email<input name="email" type="email" required /></label>
-                  <label>Пароль
-                    <span class="password-field">
-                      <input name="password" type="password" minlength="6" required />
-                      <button type="button" class="password-toggle" data-toggle-password>Показать</button>
-                    </span>
-                  </label>
+                  <div id="createAccountPasswordWrap">
+                    <label>Пароль
+                      <span class="password-field">
+                        <input name="password" type="password" minlength="10" />
+                        <button type="button" class="password-toggle" data-toggle-password>Показать</button>
+                      </span>
+                    </label>
+                  </div>
                   <label>Роль
                     <select name="role" required>
                       <option value="seller">Продавец</option>
@@ -968,7 +1050,17 @@
                   </div>
                   <label id="createAccountStoreWrap">Название магазина<input name="store_name" /></label>
                   <label>Телефон<input name="phone" placeholder="+7..." /></label>
-                  <button type="submit">Создать</button>
+                  <div class="create-account-options">
+                    <label class="checkbox-row">
+                      <input type="checkbox" name="send_invite" id="createSendInvite" />
+                      <span>Отправить приглашение на email <span class="muted" style="font-weight:400">(пользователь сам установит пароль)</span></span>
+                    </label>
+                    <label class="checkbox-row">
+                      <input type="checkbox" name="subscription_free" id="createSubscriptionFree" />
+                      <span>Бесплатный доступ <span class="muted" style="font-weight:400">(без требования подписки)</span></span>
+                    </label>
+                  </div>
+                  <button type="submit">Создать аккаунт</button>
                 </form>
               </div>
               <div class="panel">
@@ -1044,7 +1136,11 @@
                     <input type="checkbox" id="darkModeToggle" />
                     Тёмная тема
                   </label>
-                  <p class="muted settings-appearance-hint">Сохраняется в этом браузере.</p>
+                  <label class="checkbox-row theme-toggle-row">
+                    <input type="checkbox" id="motionToggle" />
+                    Новый дизайн с анимациями (v2) <span class="motion-badge">beta</span>
+                  </label>
+                  <p class="muted settings-appearance-hint">Плавные переходы, анимации и микро-взаимодействия. Можно выключить и вернуться к текущему виду. Сохраняется в этом браузере.</p>
                 </div>
               </div>
               <div class="panel" id="securitySettingsPanel">
@@ -1147,7 +1243,7 @@
                   </label>
                   <label>Новый пароль
                     <span class="password-field">
-                      <input name="new_password" type="password" minlength="6" required />
+                      <input name="new_password" type="password" minlength="10" required />
                       <button type="button" class="password-toggle" data-toggle-password>Показать</button>
                     </span>
                   </label>
@@ -1369,6 +1465,9 @@
       })();
     </script>
     <script src="/support_report.js?v=2"></script>
-    <script src="/app.js?v=105"></script>
+    <script src="/echarts.min.js"></script>
+    <script src="/dashboard-builder.js?v=16"></script>
+    <script src="/motion.js?v=1"></script>
+    <script src="/app.js?v=110"></script>
   </body>
 </html>

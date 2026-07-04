@@ -352,8 +352,17 @@ func (s *Store) recentClientsListForSellerLocked(user *User, limit int) []client
 	return all
 }
 
-func (s *Store) listClientsPaginatedLocked(user *User, page, limit int) clientPageResult {
+func (s *Store) listClientsPaginatedLocked(user *User, since time.Time, page, limit int) clientPageResult {
 	all := s.clientsListForSellerLocked(user)
+	if !since.IsZero() {
+		filtered := make([]clientListItem, 0, len(all))
+		for _, item := range all {
+			if item.User != nil && item.User.UpdatedAt.After(since) {
+				filtered = append(filtered, item)
+			}
+		}
+		all = filtered
+	}
 	total := len(all)
 	offset := (page - 1) * limit
 	if offset > total {
@@ -422,8 +431,18 @@ func (a *App) handleAdminGlobalClients(w http.ResponseWriter, r *http.Request, p
 			if v.Status != status {
 				continue
 			}
+			// Не показывать заявки тестовых пользователей — ни по отправителю, ни по клиенту.
+			if v.SubmittedBy == demoSellerID {
+				continue
+			}
+			if submitter := a.store.Users[v.SubmittedBy]; submitter != nil && a.store.isTestUserLocked(submitter) {
+				continue
+			}
 			client := a.store.Users[clientID]
 			if client == nil {
+				continue
+			}
+			if a.store.isTestUserLocked(client) {
 				continue
 			}
 			similar := a.store.findSimilarClientsLocked(client, clientID)

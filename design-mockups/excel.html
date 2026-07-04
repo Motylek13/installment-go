@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html class="light" lang="ru"><head>
+<meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>InstallmentGo — Excel</title>
+<script src="head.js"></script>
+</head>
+<body class="flex overflow-hidden" data-page="excel" data-title="Импорт Excel">
+<div id="sidebar-root"></div>
+<main id="main-root" class="ml-[280px] w-[calc(100%-280px)] h-screen overflow-y-auto bg-surface-container-low">
+  <div class="px-lg py-lg space-y-6">
+    <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+      <h4 class="font-headline-md text-on-surface mb-1">Импорт базы из Excel «Расул»</h4>
+      <p class="text-body-sm text-outline mb-lg">Договоры, клиенты, платежи и инвесторы загрузятся автоматически. Повторная загрузка того же файла безопасна.</p>
+      <div class="border-2 border-dashed border-outline-variant rounded-xl py-16 flex flex-col items-center justify-center text-center hover:border-primary hover:bg-primary/5 transition-all cursor-pointer">
+        <div class="w-16 h-16 rounded-full bg-surface-container flex items-center justify-center mb-4"><span class="material-symbols-outlined text-primary text-[32px]">upload_file</span></div>
+        <p class="text-body-lg font-bold text-on-surface">Перетащите Excel-файл сюда</p>
+        <p class="text-body-sm text-outline">или нажмите, чтобы выбрать (.xlsx)</p>
+      </div>
+    </div>
+    <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+      <div class="flex items-center justify-between mb-4"><h4 class="font-headline-md text-on-surface">Результат прошлого импорта</h4><span class="px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">Успешно</span></div>
+      <div class="grid grid-cols-4 gap-3">
+        <div class="bg-surface-container-low rounded-lg p-3 text-center"><p class="text-[10px] text-outline font-bold uppercase">Договоры</p><p class="font-bold text-[20px] tabular-nums">101</p></div>
+        <div class="bg-surface-container-low rounded-lg p-3 text-center"><p class="text-[10px] text-outline font-bold uppercase">Клиенты</p><p class="font-bold text-[20px] tabular-nums">88</p></div>
+        <div class="bg-surface-container-low rounded-lg p-3 text-center"><p class="text-[10px] text-outline font-bold uppercase">Платежи</p><p class="font-bold text-[20px] tabular-nums">512</p></div>
+        <div class="bg-surface-container-low rounded-lg p-3 text-center"><p class="text-[10px] text-outline font-bold uppercase">Инвесторы</p><p class="font-bold text-[20px] tabular-nums">3</p></div>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="layout.js"></script>
+</body></html>

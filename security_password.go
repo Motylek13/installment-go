@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	argon2Prefix  = "argon2id:"
-	bcryptPrefix  = "bcrypt:"
-	minPasswordDev = 6
+	argon2Prefix    = "argon2id:"
+	bcryptPrefix    = "bcrypt:"
+	minPasswordDev  = 6
 	minPasswordProd = 10
+	maxPasswordLen  = 128 // ограничение: очень длинный вход в Argon2 — вектор DoS
 )
 
 func passwordMinLength() int {
@@ -29,9 +30,28 @@ func passwordMinLength() int {
 	return minPasswordDev
 }
 
+// commonWeakPasswords — небольшой блок-лист самых частых паролей и дефолтов.
+// Сравнение по lower-case; применяется в production.
+var commonWeakPasswords = map[string]struct{}{
+	"password": {}, "passw0rd": {}, "password1": {}, "password123": {},
+	"12345678": {}, "123456789": {}, "1234567890": {}, "11111111": {},
+	"qwerty": {}, "qwertyui": {}, "qwerty123": {}, "qwerty12345": {},
+	"abc12345": {}, "iloveyou": {}, "admin123": {}, "administrator": {},
+	"letmein": {}, "welcome1": {}, "welcome123": {}, "changeme": {},
+	"secret123": {}, "monkey123": {}, "dragon123": {}, "football1": {},
+	"baseball1": {}, "superman1": {}, "trustno1": {}, "passw0rd1": {},
+}
+
 func validatePasswordPolicy(password string) error {
-	if len(password) < passwordMinLength() {
+	n := len(password)
+	if n < passwordMinLength() {
 		return fmt.Errorf("пароль должен быть не короче %d символов", passwordMinLength())
+	}
+	if n > maxPasswordLen {
+		return fmt.Errorf("пароль слишком длинный (максимум %d символов)", maxPasswordLen)
+	}
+	if strings.TrimSpace(password) == "" {
+		return errors.New("пароль не может состоять только из пробелов")
 	}
 	if !isProduction() {
 		return nil
@@ -50,7 +70,53 @@ func validatePasswordPolicy(password string) error {
 	if !hasUpper || !hasLower || !hasDigit {
 		return errors.New("в production пароль должен содержать заглавные, строчные буквы и цифру")
 	}
+	if _, bad := commonWeakPasswords[strings.ToLower(strings.TrimSpace(password))]; bad {
+		return errors.New("этот пароль слишком распространён — выберите более надёжный")
+	}
+	if isLowEntropyPassword(password) {
+		return errors.New("пароль слишком простой — избегайте повторяющихся и последовательных символов")
+	}
 	return nil
+}
+
+// isLowEntropyPassword отбраковывает явно слабые пароли: мало уникальных
+// символов, доминирование одного символа (например "Aaaaaaaaaa1") или
+// целиком монотонная последовательность ("abcdefghij").
+func isLowEntropyPassword(password string) bool {
+	rs := []rune(password)
+	counts := map[rune]int{}
+	maxCount := 0
+	for _, r := range rs {
+		counts[r]++
+		if counts[r] > maxCount {
+			maxCount = counts[r]
+		}
+	}
+	if len(counts) < 3 {
+		return true
+	}
+	// Один символ занимает 60%+ длины пароля.
+	if maxCount*100 >= len(rs)*60 {
+		return true
+	}
+	return isSequentialRun(password)
+}
+
+func isSequentialRun(s string) bool {
+	rs := []rune(s)
+	if len(rs) < 4 {
+		return false
+	}
+	asc, desc := true, true
+	for i := 1; i < len(rs); i++ {
+		if rs[i]-rs[i-1] != 1 {
+			asc = false
+		}
+		if rs[i-1]-rs[i] != 1 {
+			desc = false
+		}
+	}
+	return asc || desc
 }
 
 func hashPassword(password string) string {

@@ -65,6 +65,7 @@ func (a *App) publishSellerEvent(userID, typ string, payload map[string]any) {
 		CreatedAt: time.Now().UTC(),
 		Payload:   payload,
 	})
+	a.maybePushForEvent(userID, typ, payload)
 }
 
 func (a *App) handleEvents(w http.ResponseWriter, r *http.Request, parts []string, user *User) {

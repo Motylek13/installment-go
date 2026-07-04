@@ -33,7 +33,7 @@ func auditLog(eventType, severity, message string, r *http.Request, userID strin
 		Meta:      meta,
 	}
 	if r != nil {
-		ev.IP = clientIP(r)
+		ev.IP = realClientIP(r)
 		ev.Path = r.URL.Path
 		ev.Method = r.Method
 		if id := requestIDFromContext(r.Context()); id != "" {

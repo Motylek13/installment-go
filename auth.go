@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"math/big"
@@ -29,7 +30,14 @@ type oauthState struct {
 	Provider     string
 	UserID       string
 	CodeVerifier string // VK ID (PKCE)
+	MobileClient bool
 	ExpiresAt    time.Time
+}
+
+const mobileOAuthCallbackScheme = "installmentgo://oauth/callback"
+
+func mobileOAuthRedirectURL(values url.Values) string {
+	return mobileOAuthCallbackScheme + "?" + values.Encode()
 }
 
 func isGmailAddress(email string) bool {
@@ -182,6 +190,8 @@ func (a *App) handleAuth(w http.ResponseWriter, r *http.Request, parts []string)
 		a.authPassword(w, r, parts[3])
 	case "account":
 		a.authAccount(w, r, parts[3:])
+	case "accept-invite":
+		a.handleAuthAcceptInvite(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -293,8 +303,8 @@ func (a *App) authRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "email, password, first_name and last_name are required")
 		return
 	}
-	if len(req.Password) < 6 {
-		writeError(w, http.StatusBadRequest, "пароль должен быть не короче 6 символов")
+	if err := validatePasswordPolicy(req.Password); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if !isValidEmail(email) {
@@ -374,8 +384,8 @@ func (a *App) authRegisterBuyer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "email, password, first_name and last_name are required")
 		return
 	}
-	if len(req.Password) < 6 {
-		writeError(w, http.StatusBadRequest, "пароль должен быть не короче 6 символов")
+	if err := validatePasswordPolicy(req.Password); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if !isValidEmail(email) {
@@ -421,6 +431,7 @@ func (a *App) authRegisterBuyer(w http.ResponseWriter, r *http.Request) {
 			Phone:         phone,
 			Phones:        normalizeClientPhones(nil, phone),
 			EmailVerified: true,
+			IsTest:        isTestEmail(email),
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		}
@@ -477,6 +488,7 @@ func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 	if !a.verifyMFAIfRequired(w, r, user, req.MFACode) {
 		return
 	}
+	auditLog("login_ok", "info", "password login", r, user.ID, map[string]any{"email": email})
 	if upgraded := upgradePasswordHashIfLegacy(user.PasswordHash, req.Password); upgraded != user.PasswordHash {
 		a.store.mu.Lock()
 		if found := a.store.Users[user.ID]; found != nil {
@@ -714,8 +726,8 @@ func (a *App) authPassword(w http.ResponseWriter, r *http.Request, action string
 		if !decode(w, r, &req) {
 			return
 		}
-		if len(req.NewPassword) < 6 {
-			writeError(w, http.StatusBadRequest, "новый пароль должен быть не короче 6 символов")
+		if err := validatePasswordPolicy(req.NewPassword); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		a.store.mu.Lock()
@@ -767,6 +779,10 @@ func (a *App) authOAuth(w http.ResponseWriter, r *http.Request, parts []string) 
 			writeError(w, http.StatusNotFound, "not found")
 		}
 	case "telegram":
+		if action == "start-page" && r.Method == http.MethodGet {
+			a.oauthTelegramStartPage(w, r)
+			return
+		}
 		if action == "login" && r.Method == http.MethodPost {
 			a.oauthTelegram(w, r)
 			return
@@ -794,7 +810,11 @@ func (a *App) oauthStart(w http.ResponseWriter, r *http.Request, provider string
 	if provider == "vk" && vkUsesIDProtocol(strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))) {
 		state = oauthStateToken()
 	}
-	entry := oauthState{Provider: provider, ExpiresAt: time.Now().Add(10 * time.Minute)}
+	entry := oauthState{
+		Provider:     provider,
+		ExpiresAt:    time.Now().Add(10 * time.Minute),
+		MobileClient: strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("client")), "ios"),
+	}
 
 	switch provider {
 	case "google":
@@ -833,7 +853,7 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 		}
 		msg := oauthProviderErrorMessage(provider, errCode, r.URL.Query().Get("error_description"))
 		log.Printf("oauth %s callback provider error: %s %s", provider, errCode, r.URL.Query().Get("error_description"))
-		a.oauthCallbackRedirect(w, r, linkMode, provider, msg)
+		a.oauthCallbackRedirect(w, r, linkMode, provider, msg, pendingOK && pending.MobileClient)
 		return
 	}
 
@@ -843,13 +863,13 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 			a.shared.oauthDelete(state)
 		}
 		log.Printf("oauth %s callback: empty code, state_ok=%v query=%s", provider, pendingOK, r.URL.RawQuery)
-		a.oauthCallbackRedirect(w, r, linkMode, provider, oauthMissingCodeMessage(provider))
+		a.oauthCallbackRedirect(w, r, linkMode, provider, oauthMissingCodeMessage(provider), pendingOK && pending.MobileClient)
 		return
 	}
 
 	oauthStateEntry, ok := a.consumeOAuthState(state, provider)
 	if !ok {
-		a.oauthCallbackRedirect(w, r, linkMode, provider, "Сессия входа истекла. Начните вход заново.")
+		a.oauthCallbackRedirect(w, r, linkMode, provider, "Сессия входа истекла. Начните вход заново.", pending.MobileClient)
 		return
 	}
 
@@ -861,7 +881,7 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 	case "vk":
 		deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
 		if vkUsesIDProtocol(strings.TrimSpace(os.Getenv("VK_CLIENT_ID"))) && deviceID == "" {
-			a.oauthCallbackRedirect(w, r, linkMode, provider, "VK не вернул device_id. Попробуйте вход снова.")
+			a.oauthCallbackRedirect(w, r, linkMode, provider, "VK не вернул device_id. Попробуйте вход снова.", oauthStateEntry.MobileClient)
 			return
 		}
 		profile, err = a.fetchVKProfile(r.Context(), code, deviceID, state, oauthStateEntry)
@@ -871,29 +891,45 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, provider str
 	}
 	if err != nil {
 		log.Printf("oauth %s token exchange failed: %v", provider, err)
-		a.oauthCallbackRedirect(w, r, linkMode, provider, "Не удалось проверить вход. Попробуйте снова или войдите по email.")
+		a.oauthCallbackRedirect(w, r, linkMode, provider, "Не удалось проверить вход. Попробуйте снова или войдите по email.", oauthStateEntry.MobileClient)
 		return
 	}
 	if oauthStateEntry.UserID != "" {
 		user, err := a.linkOAuthToUser(oauthStateEntry.UserID, profile)
 		if err != nil {
-			a.oauthCallbackRedirect(w, r, true, provider, err.Error())
+			a.oauthCallbackRedirect(w, r, true, provider, err.Error(), oauthStateEntry.MobileClient)
 			return
 		}
 		_ = user
+		if oauthStateEntry.MobileClient {
+			http.Redirect(w, r, mobileOAuthRedirectURL(url.Values{"status": {"linked"}}), http.StatusFound)
+			return
+		}
 		http.Redirect(w, r, fmt.Sprintf("%s/?link=%s&status=success", appBaseURL(), provider), http.StatusFound)
 		return
 	}
-	_, _, token, err := a.loginOrCreateOAuthUser(profile)
+	user, _, token, err := a.loginOrCreateOAuthUser(profile)
 	if err != nil {
-		a.oauthCallbackRedirect(w, r, false, provider, err.Error())
+		a.oauthCallbackRedirect(w, r, false, provider, err.Error(), oauthStateEntry.MobileClient)
+		return
+	}
+	auditLog("login_ok", "info", "oauth login", r, user.ID, map[string]any{"provider": provider})
+	if oauthStateEntry.MobileClient {
+		q := url.Values{}
+		q.Set("token", token)
+		http.Redirect(w, r, mobileOAuthRedirectURL(q), http.StatusFound)
 		return
 	}
 	a.setSessionCookie(w, token)
 	http.Redirect(w, r, appBaseURL()+"/?oauth=success", http.StatusFound)
 }
 
-func (a *App) oauthCallbackRedirect(w http.ResponseWriter, r *http.Request, linkMode bool, provider, message string) {
+func (a *App) oauthCallbackRedirect(w http.ResponseWriter, r *http.Request, linkMode bool, provider, message string, mobile bool) {
+	if mobile {
+		q := url.Values{"error": {message}}
+		http.Redirect(w, r, mobileOAuthRedirectURL(q), http.StatusFound)
+		return
+	}
 	if linkMode {
 		http.Redirect(w, r, fmt.Sprintf("%s/?link=%s&status=error&message=%s", appBaseURL(), provider, url.QueryEscape(message)), http.StatusFound)
 		return
@@ -1062,7 +1098,40 @@ func (a *App) oauthTelegram(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	auditLog("login_ok", "info", "telegram login", r, user.ID, nil)
 	a.writeAuthJSON(w, r, http.StatusOK, user, merchant, nil)
+}
+
+func (a *App) oauthTelegramStartPage(w http.ResponseWriter, r *http.Request) {
+	bot := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME"))
+	if bot == "" {
+		http.Error(w, "Telegram OAuth не настроен", http.StatusServiceUnavailable)
+		return
+	}
+	base := strings.TrimRight(appBaseURL(), "/")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprintf(w, `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Вход через Telegram</title>
+<style>body{font-family:-apple-system,sans-serif;padding:24px;text-align:center;background:#0b1220;color:#e8edf5}
+.box{max-width:360px;margin:40px auto;padding:24px;border-radius:16px;background:#151d2e}
+.err{color:#f87171;margin-top:16px;font-size:14px}</style></head><body>
+<div class="box"><h2>Installment Go</h2><p>Войдите через Telegram</p>
+<div id="tg"></div><p id="err" class="err"></p></div>
+<script>
+function onTelegramAuth(user){
+  fetch('%s/api/auth/oauth/telegram/login',{
+    method:'POST',headers:{'Content-Type':'application/json','X-App-Platform':'ios'},
+    body:JSON.stringify(user)
+  }).then(r=>r.json()).then(data=>{
+    if(!data.token){document.getElementById('err').textContent=data.error||data.message||'Нет токена';return;}
+    location.href='installmentgo://oauth/callback?token='+encodeURIComponent(data.token);
+  }).catch(e=>{document.getElementById('err').textContent=e.message||'Ошибка входа';});
+}
+</script>
+<script async src="https://telegram.org/js/telegram-widget.js?22"
+  data-telegram-login="%s" data-size="large" data-onauth="onTelegramAuth(user)" data-request-access="write"></script>
+</body></html>`, base, html.EscapeString(bot))
 }
 
 func verifyTelegramAuth(data map[string]string, botToken string) bool {

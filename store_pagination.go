@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -36,8 +38,27 @@ func parsePageLimit(r *http.Request) (page, limit int) {
 	return page, limit
 }
 
+// parseUpdatedSince читает ?updated_since=RFC3339 для delta-sync мобильных клиентов.
+// Возвращает нулевое время, если параметр отсутствует или некорректен.
+func parseUpdatedSince(r *http.Request) time.Time {
+	raw := strings.TrimSpace(r.URL.Query().Get("updated_since"))
+	if raw == "" {
+		return time.Time{}
+	}
+	if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+		return ts.UTC()
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return ts.UTC()
+	}
+	return time.Time{}
+}
+
 func paginatedContractsRequested(r *http.Request) bool {
 	if r.URL.Query().Get("paginated") == "1" {
+		return true
+	}
+	if _, ok := r.URL.Query()["updated_since"]; ok {
 		return true
 	}
 	_, ok := r.URL.Query()["page"]
@@ -59,11 +80,14 @@ func paginatedClientsRequested(r *http.Request) bool {
 	return paginatedContractsRequested(r)
 }
 
-func (s *Store) listPaymentsPaginatedLocked(user *User, page, limit int) paymentPageResult {
+func (s *Store) listPaymentsPaginatedLocked(user *User, since time.Time, page, limit int) paymentPageResult {
 	all := make([]*Payment, 0)
 	for _, payment := range s.Payments {
 		contract := s.Contracts[payment.ContractID]
 		if contract == nil || !s.userOwnsMerchantLocked(user, contract.MerchantID) {
+			continue
+		}
+		if !since.IsZero() && !payment.UpdatedAt.After(since) {
 			continue
 		}
 		all = append(all, payment)
@@ -129,13 +153,16 @@ func (s *Store) listPaymentsFromIndexDB(user *User, page, limit int) (paymentPag
 	return out, rows.Err()
 }
 
-func (s *Store) listContractsPaginatedLocked(user *User, status string, page, limit int) contractPageResult {
+func (s *Store) listContractsPaginatedLocked(user *User, status string, since time.Time, page, limit int) contractPageResult {
 	all := make([]*Contract, 0)
 	for _, contract := range s.Contracts {
 		if contract == nil || !s.userOwnsMerchantLocked(user, contract.MerchantID) {
 			continue
 		}
 		if status != "" && contract.Status != status {
+			continue
+		}
+		if !since.IsZero() && !contract.UpdatedAt.After(since) {
 			continue
 		}
 		all = append(all, contract)

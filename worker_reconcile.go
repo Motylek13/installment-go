@@ -20,6 +20,7 @@ func (a *App) startBackgroundWorkers(ctx context.Context) {
 	}
 	go a.clientReminderWorker(ctx, clientReminderWorkerInterval())
 	log.Printf("background worker: client reminders every %s (run hour %d local)", clientReminderWorkerInterval(), clientReminderRunHour())
+	a.startDeletionSchedulerWorker(ctx)
 }
 
 func (a *App) appStateSnapshotWorker(ctx context.Context, interval time.Duration) {
@@ -91,6 +92,7 @@ func (a *App) clientReminderWorker(ctx context.Context, interval time.Duration) 
 			}
 			lastRunDate = today
 			a.runClientReminders()
+			a.runSellerOverduePush()
 		}
 	}
 }

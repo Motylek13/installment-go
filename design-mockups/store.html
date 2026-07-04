@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html class="light" lang="ru"><head>
+<meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>InstallmentGo — Магазин</title>
+<script src="head.js"></script>
+</head>
+<body class="flex overflow-hidden" data-page="store" data-title="Магазин">
+<div id="sidebar-root"></div>
+<main id="main-root" class="ml-[280px] w-[calc(100%-280px)] h-screen overflow-y-auto bg-surface-container-low">
+  <div class="px-lg py-lg grid grid-cols-2 gap-gutter">
+    <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+      <h4 class="font-headline-md text-on-surface mb-4">Настройки магазина</h4>
+      <div class="space-y-3">
+        <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Название магазина</span><input class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 focus:border-primary focus:ring-2 focus:ring-primary/20" value="ТехноРассрочка"/></label>
+        <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Телефон</span><input class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 tabular-nums focus:border-primary focus:ring-2 focus:ring-primary/20" value="+7 916 000 00 00"/></label>
+        <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Описание</span><textarea class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 focus:border-primary focus:ring-2 focus:ring-primary/20" rows="3">Продажа электроники в рассрочку</textarea></label>
+        <button class="bg-on-surface text-white px-md py-2.5 rounded-lg font-bold hover:brightness-125 active:scale-95">Сохранить</button>
+      </div>
+    </div>
+    <div class="space-y-6">
+      <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+        <div class="flex items-center gap-3 mb-3"><div class="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center"><span class="material-symbols-outlined text-blue-600">send</span></div><h4 class="font-headline-md text-on-surface">Telegram-бот</h4><span class="ml-auto px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">Подключён</span></div>
+        <p class="text-body-sm text-on-surface-variant">Уведомления клиентам и быстрые ответы через бота @technorass_bot.</p>
+        <button class="mt-3 bg-white border border-outline-variant px-md py-2 rounded-lg font-bold text-body-md hover:bg-surface-container active:scale-95">Настроить</button>
+      </div>
+      <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+        <div class="flex items-center gap-3 mb-3"><div class="w-10 h-10 rounded-lg bg-purple-50 flex items-center justify-center"><span class="material-symbols-outlined text-purple-600">payments</span></div><h4 class="font-headline-md text-on-surface">ЮKassa</h4><span class="ml-auto px-2 py-1 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold uppercase">Не настроена</span></div>
+        <p class="text-body-sm text-on-surface-variant">Приём онлайн-платежей по договорам.</p>
+        <button class="mt-3 bg-on-surface text-white px-md py-2 rounded-lg font-bold text-body-md hover:brightness-125 active:scale-95">Подключить</button>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="layout.js"></script>
+</body></html>

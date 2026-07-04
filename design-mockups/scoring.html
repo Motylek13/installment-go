@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html class="light" lang="ru"><head>
+<meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>InstallmentGo — Скоринг</title>
+<script src="head.js"></script>
+</head>
+<body class="flex overflow-hidden" data-page="scoring" data-title="Скоринг">
+<div id="sidebar-root"></div>
+<main id="main-root" class="ml-[280px] w-[calc(100%-280px)] h-screen overflow-y-auto bg-surface-container-low">
+  <div class="px-lg py-lg space-y-6">
+    <div class="grid grid-cols-3 gap-3" data-rise>
+      <div class="bg-white rounded-lg border border-outline-variant py-3 px-4"><p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Надёжных клиентов</p><h3 class="font-bold text-emerald-600 text-[22px] tabular-nums">128</h3></div>
+      <div class="bg-white rounded-lg border border-outline-variant py-3 px-4"><p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Средний риск</p><h3 class="font-bold text-amber-600 text-[22px] tabular-nums">34</h3></div>
+      <div class="bg-white rounded-lg border border-outline-variant py-3 px-4"><p class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1">Высокий риск</p><h3 class="font-bold text-red-600 text-[22px] tabular-nums">7</h3></div>
+    </div>
+    <div class="bg-white rounded-xl border border-outline-variant overflow-hidden" data-rise>
+      <div class="px-lg py-md border-b border-outline-variant"><h4 class="font-headline-md text-on-surface">Скоринг клиентов</h4></div>
+      <table class="w-full text-left">
+        <thead><tr class="bg-surface-container-low border-b border-outline-variant"><th class="px-md py-3 text-[10px] font-bold text-outline uppercase">Клиент</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase">Договоров</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase">Просрочек</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase">Скоринг</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase text-right">Оценка</th></tr></thead>
+        <tbody class="divide-y divide-outline-variant">
+          <tr class="hover:bg-surface-container"><td class="px-md py-3 font-bold">Алексей Иванов</td><td class="px-md py-3 tabular-nums">3</td><td class="px-md py-3 tabular-nums">0</td><td class="px-md py-3"><div class="w-24 h-2 bg-surface-container rounded-full"><div class="h-full bg-emerald-500 rounded-full" style="width:92%"></div></div></td><td class="px-md py-3 text-right"><span class="text-emerald-600 font-bold tabular-nums">92</span></td></tr>
+          <tr class="hover:bg-surface-container"><td class="px-md py-3 font-bold">Марина Светлова</td><td class="px-md py-3 tabular-nums">1</td><td class="px-md py-3 tabular-nums">2</td><td class="px-md py-3"><div class="w-24 h-2 bg-surface-container rounded-full"><div class="h-full bg-amber-500 rounded-full" style="width:54%"></div></div></td><td class="px-md py-3 text-right"><span class="text-amber-600 font-bold tabular-nums">54</span></td></tr>
+          <tr class="hover:bg-surface-container"><td class="px-md py-3 font-bold">Иван Тестов</td><td class="px-md py-3 tabular-nums">2</td><td class="px-md py-3 tabular-nums">5</td><td class="px-md py-3"><div class="w-24 h-2 bg-surface-container rounded-full"><div class="h-full bg-red-500 rounded-full" style="width:21%"></div></div></td><td class="px-md py-3 text-right"><span class="text-red-600 font-bold tabular-nums">21</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</main>
+<script src="layout.js"></script>
+</body></html>

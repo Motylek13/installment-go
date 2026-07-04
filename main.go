@@ -132,7 +132,11 @@ type User struct {
 	TelegramID          string    `json:"telegram_id,omitempty"`
 	VKID                  string     `json:"vk_id,omitempty"`
 	SubscriptionPaidUntil *time.Time `json:"subscription_paid_until,omitempty"`
+	SubscriptionFree      bool       `json:"subscription_free,omitempty"`
+	InvitePending         bool       `json:"invite_pending,omitempty"`
 	Deactivated           bool       `json:"deactivated,omitempty"`
+	DeletionScheduledAt   *time.Time `json:"deletion_scheduled_at,omitempty"`
+	DeletionRequestedBy   string     `json:"deletion_requested_by,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 	UpdatedAt             time.Time  `json:"updated_at"`
 }
@@ -362,6 +366,7 @@ type Store struct {
 	ClientReminderLogs  map[string]*ClientReminderLog  `json:"client_reminder_logs,omitempty"`
 	EntityAuditLogs     map[string]*EntityAuditEntry   `json:"entity_audit_logs,omitempty"`
 	PlatformFeatures    *PlatformFeatures              `json:"platform_features,omitempty"`
+	Dashboards          map[string]*Dashboard          `json:"dashboards,omitempty"`
 	indexStale          bool                           `json:"-"`
 }
 
@@ -370,7 +375,7 @@ type App struct {
 	events          *eventHub
 	secret          []byte
 	shared         sharedKV
-	trustedProxies []net.IP
+	trustedProxies []*net.IPNet
 	persistMu       sync.Mutex
 	persistWG       sync.WaitGroup
 }
@@ -562,6 +567,10 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 		a.handleMerchants(w, r, parts, user)
 	case "investors":
 		a.handleInvestors(w, r, parts, user)
+	case "analytics":
+		a.handleAnalytics(w, r, parts, user)
+	case "dashboards":
+		a.handleDashboards(w, r, parts, user)
 	case "products":
 		a.handleProducts(w, r, parts, user)
 	case "contracts":
@@ -609,7 +618,7 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 
 func isWebAsset(path string) bool {
 	switch filepath.Ext(path) {
-	case ".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico":
+	case ".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff2", ".woff", ".ttf":
 		return true
 	default:
 		return false
@@ -643,6 +652,14 @@ func (a *App) serveWeb(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/webp")
 	case ".ico":
 		w.Header().Set("Content-Type", "image/x-icon")
+	case ".woff2":
+		w.Header().Set("Content-Type", "font/woff2")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	case ".woff":
+		w.Header().Set("Content-Type", "font/woff")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	case ".ttf":
+		w.Header().Set("Content-Type", "font/ttf")
 	}
 	_, _ = w.Write(data)
 }
@@ -650,6 +667,10 @@ func (a *App) serveWeb(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string, user *User) {
 	if !isAdmin(user) {
 		writeError(w, http.StatusForbidden, "admin only")
+		return
+	}
+	if len(parts) == 4 && parts[3] == "resend-invite" && r.Method == http.MethodPost {
+		a.handleResendInvite(w, r, user, parts[2])
 		return
 	}
 	if len(parts) == 2 && r.Method == http.MethodGet {
@@ -697,13 +718,15 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 	}
 	if len(parts) == 2 && r.Method == http.MethodPost {
 		var req struct {
-			Email     string `json:"email"`
-			Password  string `json:"password"`
-			FirstName string `json:"first_name"`
-			LastName  string `json:"last_name"`
-			Phone     string `json:"phone"`
-			Role      string `json:"role"`
-			StoreName string `json:"store_name"`
+			Email            string `json:"email"`
+			Password         string `json:"password"`
+			FirstName        string `json:"first_name"`
+			LastName         string `json:"last_name"`
+			Phone            string `json:"phone"`
+			Role             string `json:"role"`
+			StoreName        string `json:"store_name"`
+			SendInvite       bool   `json:"send_invite"`
+			SubscriptionFree bool   `json:"subscription_free"`
 		}
 		if !decode(w, r, &req) {
 			return
@@ -713,9 +736,12 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			writeError(w, http.StatusBadRequest, "укажите корректный email")
 			return
 		}
-		if len(strings.TrimSpace(req.Password)) < 6 {
-			writeError(w, http.StatusBadRequest, "пароль не короче 6 символов")
-			return
+		// Если не приглашение — пароль обязателен и проходит парольную политику.
+		if !req.SendInvite {
+			if err := validatePasswordPolicy(strings.TrimSpace(req.Password)); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error()+" (или включите «Отправить приглашение»)")
+				return
+			}
 		}
 		role := strings.ToLower(strings.TrimSpace(req.Role))
 		if role == "" {
@@ -734,17 +760,23 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			}
 		}
 		now := time.Now().UTC()
+		passwordHash := ""
+		if !req.SendInvite {
+			passwordHash = hashPassword(req.Password)
+		}
 		created := &User{
-			ID:            newID(),
-			Email:         email,
-			PasswordHash:  hashPassword(req.Password),
-			Role:          role,
-			FirstName:     strings.TrimSpace(req.FirstName),
-			LastName:      strings.TrimSpace(req.LastName),
-			Phone:         strings.TrimSpace(req.Phone),
-			EmailVerified: true,
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			ID:               newID(),
+			Email:            email,
+			PasswordHash:     passwordHash,
+			Role:             role,
+			FirstName:        strings.TrimSpace(req.FirstName),
+			LastName:         strings.TrimSpace(req.LastName),
+			Phone:            strings.TrimSpace(req.Phone),
+			EmailVerified:    !req.SendInvite,
+			InvitePending:    req.SendInvite,
+			SubscriptionFree: req.SubscriptionFree,
+			CreatedAt:        now,
+			UpdatedAt:        now,
 		}
 		if isTestEmail(email) {
 			created.IsTest = true
@@ -753,10 +785,25 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 		if role == "seller" {
 			a.createSellerMerchantLocked(created, req.StoreName, email, req.Phone, now)
 		}
+		// Выпустить и отправить инвайт-токен.
+		var inviteToken string
+		var inviteErr error
+		if req.SendInvite {
+			inviteToken, inviteErr = a.issueInviteCodeLocked(created.ID, email)
+			if inviteErr != nil {
+				log.Printf("create invite code error: %v", inviteErr)
+			}
+		}
 		if err := a.store.persistLocked(); err != nil {
 			writeError(w, http.StatusInternalServerError, "не удалось сохранить данные")
 			return
 		}
+		a.store.mu.Unlock()
+		// Отправляем письмо после разблокировки мьютекса.
+		if req.SendInvite && inviteToken != "" {
+			a.sendInviteEmail(email, created.FirstName, inviteToken)
+		}
+		a.store.mu.Lock() // вернуть для defer
 		writeJSON(w, http.StatusCreated, publicUser(created))
 		return
 	}
@@ -781,13 +828,15 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 	}
 	if len(parts) == 3 && r.Method == http.MethodPatch {
 		var req struct {
-			Role          string `json:"role"`
-			Email         string `json:"email"`
-			EmailVerified *bool  `json:"email_verified"`
-			Password      string `json:"password"`
-			FirstName     string `json:"first_name"`
-			LastName      string `json:"last_name"`
-			Deactivated   *bool  `json:"deactivated"`
+			Role                 string `json:"role"`
+			Email                string `json:"email"`
+			EmailVerified        *bool  `json:"email_verified"`
+			Password             string `json:"password"`
+			FirstName            string `json:"first_name"`
+			LastName             string `json:"last_name"`
+			Deactivated          *bool  `json:"deactivated"`
+			SubscriptionFree     *bool  `json:"subscription_free"`
+			ScheduleDeletionDays *int   `json:"schedule_deletion_days"` // >0 — запланировать, 0 — отменить
 		}
 		if !decode(w, r, &req) {
 			return
@@ -803,6 +852,22 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			if err := a.store.setUserDeactivatedLocked(found.ID, *req.Deactivated); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
+			}
+		}
+		if req.SubscriptionFree != nil {
+			found.SubscriptionFree = *req.SubscriptionFree
+		}
+		if req.ScheduleDeletionDays != nil {
+			if *req.ScheduleDeletionDays == 0 {
+				if err := a.store.cancelUserDeletionLocked(found.ID); err != nil {
+					writeError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+			} else {
+				if err := a.store.scheduleUserDeletionLocked(found.ID, user.ID, *req.ScheduleDeletionDays); err != nil {
+					writeError(w, http.StatusBadRequest, err.Error())
+					return
+				}
 			}
 		}
 		if req.Role != "" {
@@ -829,8 +894,8 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, parts []string
 			found.EmailVerified = *req.EmailVerified
 		}
 		if strings.TrimSpace(req.Password) != "" {
-			if len(strings.TrimSpace(req.Password)) < 6 {
-				writeError(w, http.StatusBadRequest, "пароль не короче 6 символов")
+			if err := validatePasswordPolicy(strings.TrimSpace(req.Password)); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
 			found.PasswordHash = hashPassword(req.Password)
@@ -902,7 +967,9 @@ func (a *App) handleClients(w http.ResponseWriter, r *http.Request, parts []stri
 	if len(parts) == 2 && r.Method == http.MethodGet {
 		if paginatedClientsRequested(r) {
 			page, limit := parsePageLimit(r)
-			if a.store.useDB && entityTablesEnabled() {
+			since := parseUpdatedSince(r)
+			// Delta-sync (updated_since) обслуживается из памяти: index-таблицы не хранят updated_at.
+			if since.IsZero() && a.store.useDB && entityTablesEnabled() {
 				result, err := a.store.listClientsFromIndexDB(user, page, limit)
 				if err != nil {
 					writeError(w, http.StatusInternalServerError, err.Error())
@@ -912,7 +979,7 @@ func (a *App) handleClients(w http.ResponseWriter, r *http.Request, parts []stri
 				return
 			}
 			a.store.mu.RLock()
-			result := a.store.listClientsPaginatedLocked(user, page, limit)
+			result := a.store.listClientsPaginatedLocked(user, since, page, limit)
 			a.store.mu.RUnlock()
 			writeJSON(w, http.StatusOK, result)
 			return
@@ -1870,16 +1937,19 @@ func (a *App) handleContracts(w http.ResponseWriter, r *http.Request, parts []st
 		status := r.URL.Query().Get("status")
 		if paginatedContractsRequested(r) {
 			page, limit := parsePageLimit(r)
-			if result, err, ok := a.store.listContractsPageDB(user, status, page, limit); ok {
-				if err != nil {
-					writeError(w, http.StatusInternalServerError, err.Error())
+			since := parseUpdatedSince(r)
+			if since.IsZero() {
+				if result, err, ok := a.store.listContractsPageDB(user, status, page, limit); ok {
+					if err != nil {
+						writeError(w, http.StatusInternalServerError, err.Error())
+						return
+					}
+					writeJSON(w, http.StatusOK, result)
 					return
 				}
-				writeJSON(w, http.StatusOK, result)
-				return
 			}
 			a.store.mu.RLock()
-			result := a.store.listContractsPaginatedLocked(user, status, page, limit)
+			result := a.store.listContractsPaginatedLocked(user, status, since, page, limit)
 			a.store.mu.RUnlock()
 			writeJSON(w, http.StatusOK, result)
 			return
@@ -2140,16 +2210,19 @@ func (a *App) handlePayments(w http.ResponseWriter, r *http.Request, parts []str
 	if len(parts) == 2 && r.Method == http.MethodGet {
 		if paginatedPaymentsRequested(r) {
 			page, limit := parsePageLimit(r)
-			if result, err, ok := a.store.listPaymentsPageDB(user, page, limit); ok {
-				if err != nil {
-					writeError(w, http.StatusInternalServerError, err.Error())
+			since := parseUpdatedSince(r)
+			if since.IsZero() {
+				if result, err, ok := a.store.listPaymentsPageDB(user, page, limit); ok {
+					if err != nil {
+						writeError(w, http.StatusInternalServerError, err.Error())
+						return
+					}
+					writeJSON(w, http.StatusOK, result)
 					return
 				}
-				writeJSON(w, http.StatusOK, result)
-				return
 			}
 			a.store.mu.RLock()
-			result := a.store.listPaymentsPaginatedLocked(user, page, limit)
+			result := a.store.listPaymentsPaginatedLocked(user, since, page, limit)
 			a.store.mu.RUnlock()
 			writeJSON(w, http.StatusOK, result)
 			return
@@ -3783,6 +3856,9 @@ func (s *Store) ensureMaps() {
 	if s.EntityAuditLogs == nil {
 		s.EntityAuditLogs = map[string]*EntityAuditEntry{}
 	}
+	if s.Dashboards == nil {
+		s.Dashboards = map[string]*Dashboard{}
+	}
 }
 
 func isAdmin(user *User) bool {
@@ -3798,6 +3874,9 @@ func isTestEmail(email string) bool {
 		return true
 	}
 	if strings.HasSuffix(email, "@local") {
+		return true
+	}
+	if strings.HasSuffix(email, "@demo.ru") {
 		return true
 	}
 	return strings.HasPrefix(email, "client-") && strings.Contains(email, "@local")
@@ -3849,9 +3928,8 @@ func (s *Store) isTestInvestorLocked(investor *Investor) bool {
 }
 
 func (s *Store) visibleForViewerLocked(viewer *User, isTestEntity bool) bool {
-	if isAdmin(viewer) {
-		return true
-	}
+	// Тестовые сущности видны только тестовым пользователям — даже администратор
+	// не видит тестовые данные, если его собственный аккаунт не тестовый.
 	if s.isTestUserLocked(viewer) {
 		return isTestEntity
 	}

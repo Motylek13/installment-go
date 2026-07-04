@@ -13,7 +13,13 @@ const (
 )
 
 func subscriptionApplies(user *User) bool {
-	return user != nil && user.Role == "seller" && !isAdmin(user)
+	if user == nil || isAdmin(user) {
+		return false
+	}
+	if user.SubscriptionFree {
+		return false
+	}
+	return user.Role == "seller"
 }
 
 func hasActiveSubscription(user *User) bool {

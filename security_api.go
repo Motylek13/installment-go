@@ -37,19 +37,30 @@ func newRequestID() string {
 	return hex.EncodeToString(b)
 }
 
-func parseTrustedProxies() []net.IP {
+// parseTrustedProxies принимает список IP и/или CIDR (через запятую).
+// Одиночный IP трактуется как /32 (IPv4) или /128 (IPv6). CIDR (например
+// 172.16.0.0/12 для Docker-сетей) поддерживается напрямую.
+func parseTrustedProxies() []*net.IPNet {
 	raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXY_IPS"))
 	if raw == "" {
 		return nil
 	}
-	var out []net.IP
+	var out []*net.IPNet
 	for _, part := range strings.Split(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
+		if _, cidr, err := net.ParseCIDR(part); err == nil {
+			out = append(out, cidr)
+			continue
+		}
 		if ip := net.ParseIP(part); ip != nil {
-			out = append(out, ip)
+			bits := 32
+			if ip.To4() == nil {
+				bits = 128
+			}
+			out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
 		}
 	}
 	return out
@@ -63,7 +74,7 @@ func remoteIP(r *http.Request) net.IP {
 	return net.ParseIP(host)
 }
 
-func requestFromTrustedProxy(r *http.Request, trusted []net.IP) bool {
+func requestFromTrustedProxy(r *http.Request, trusted []*net.IPNet) bool {
 	if len(trusted) == 0 {
 		return false
 	}
@@ -71,15 +82,15 @@ func requestFromTrustedProxy(r *http.Request, trusted []net.IP) bool {
 	if rip == nil {
 		return false
 	}
-	for _, tip := range trusted {
-		if tip.Equal(rip) {
+	for _, n := range trusted {
+		if n.Contains(rip) {
 			return true
 		}
 	}
 	return false
 }
 
-func clientIPTrusted(r *http.Request, trusted []net.IP) string {
+func clientIPTrusted(r *http.Request, trusted []*net.IPNet) string {
 	if requestFromTrustedProxy(r, trusted) {
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			parts := strings.Split(xff, ",")
@@ -99,6 +110,24 @@ func clientIPTrusted(r *http.Request, trusted []net.IP) string {
 func (a *App) clientIP(r *http.Request) string {
 	if len(a.trustedProxies) > 0 {
 		return clientIPTrusted(r, a.trustedProxies)
+	}
+	return clientIP(r)
+}
+
+// realClientIP — для логов/аудита: если прямой пир приватный/loopback (значит
+// запрос пришёл через локальный обратный прокси Caddy), берём последний адрес
+// из X-Forwarded-For — реальный IP клиента. Спуфинг невозможен: приложение
+// слушает только 127.0.0.1, наружу его видит лишь Caddy.
+func realClientIP(r *http.Request) string {
+	rip := remoteIP(r)
+	if rip != nil && (rip.IsLoopback() || rip.IsPrivate()) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			return xri
+		}
 	}
 	return clientIP(r)
 }
@@ -156,6 +185,7 @@ func csrfExemptPath(path string) bool {
 	case path == "/api/auth/login",
 		path == "/api/auth/register",
 		path == "/api/auth/register-client",
+		path == "/api/auth/accept-invite",
 		path == "/api/auth/logout",
 		path == "/api/auth/refresh",
 		path == "/api/auth/csrf",

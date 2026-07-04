@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html class="light" lang="ru"><head>
+<meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>InstallmentGo — Клиенты</title>
+<script src="head.js"></script>
+</head>
+<body class="flex overflow-hidden" data-page="clients" data-title="Клиенты">
+<div id="sidebar-root"></div>
+<main id="main-root" class="ml-[280px] w-[calc(100%-280px)] h-screen overflow-y-auto bg-surface-container-low">
+  <div class="px-lg py-lg space-y-6">
+    <div class="bg-white rounded-xl border border-outline-variant overflow-hidden" data-rise>
+      <div class="p-md border-b border-outline-variant flex items-center justify-between">
+        <h4 class="font-headline-md text-on-surface">Мои клиенты</h4>
+        <div class="flex items-center gap-2">
+          <div class="relative w-64"><span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline text-[20px]">search</span><input class="w-full pl-10 pr-3 py-2 rounded-lg border-outline-variant bg-surface-container-low text-body-sm focus:border-primary focus:ring-2 focus:ring-primary/20" placeholder="Имя, телефон, паспорт"/></div>
+          <button class="bg-on-surface text-white px-md py-2 rounded-lg font-bold text-body-md hover:brightness-125 active:scale-95 flex items-center gap-2"><span class="material-symbols-outlined text-[18px]">person_add</span>Добавить</button>
+        </div>
+      </div>
+      <table class="w-full text-left">
+        <thead><tr class="bg-surface-container-low border-b border-outline-variant">
+          <th class="px-md py-3 text-[10px] font-bold text-outline uppercase">ФИО</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase">Телефон</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase">Рейтинг</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase text-right">Договоры</th><th class="px-md py-3 text-[10px] font-bold text-outline uppercase text-right">Статус</th></tr></thead>
+        <tbody class="divide-y divide-outline-variant">
+          <tr class="hover:bg-surface-container transition-all"><td class="px-md py-3 font-bold">Алексей Иванов</td><td class="px-md py-3 tabular-nums text-on-surface-variant">+7 916 777 00 17</td><td class="px-md py-3 text-amber-500">★★★★★</td><td class="px-md py-3 text-right tabular-nums">3</td><td class="px-md py-3 text-right"><span class="inline-flex px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">В общей базе</span></td></tr>
+          <tr class="hover:bg-surface-container transition-all"><td class="px-md py-3 font-bold">Марина Светлова</td><td class="px-md py-3 tabular-nums text-on-surface-variant">+7 916 954 50 39</td><td class="px-md py-3 text-amber-500">★★★★☆</td><td class="px-md py-3 text-right tabular-nums">1</td><td class="px-md py-3 text-right"><span class="inline-flex px-2 py-1 rounded-full bg-blue-50 text-blue-700 text-[10px] font-bold uppercase">Только у меня</span></td></tr>
+          <tr class="hover:bg-surface-container transition-all"><td class="px-md py-3 font-bold">Дмитрий Петров</td><td class="px-md py-3 tabular-nums text-on-surface-variant">+7 916 333 00 03</td><td class="px-md py-3 text-amber-500">★★★☆☆</td><td class="px-md py-3 text-right tabular-nums">2</td><td class="px-md py-3 text-right"><span class="inline-flex px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">В общей базе</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Общая база (модерация) -->
+    <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+      <h4 class="font-headline-md text-on-surface mb-1">В общую базу клиентов</h4>
+      <p class="text-body-sm text-outline mb-lg">После подтверждения клиент доступен всем продавцам в поиске.</p>
+      <div class="border border-outline-variant rounded-lg p-md flex items-center justify-between">
+        <div>
+          <p class="font-bold text-on-surface">Антон Громов</p>
+          <p class="text-body-sm text-on-surface-variant tabular-nums">+7 916 777 00 17 · 45 26 789012</p>
+          <p class="text-[11px] text-outline">г. Тюмень, ул. Республики, д. 44</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button class="bg-on-surface text-white px-md py-2 rounded-lg font-bold text-body-md hover:brightness-125 active:scale-95">В общую базу</button>
+          <button class="bg-white border border-outline-variant px-md py-2 rounded-lg font-bold text-body-md hover:bg-surface-container active:scale-95">Только у продавца</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="layout.js"></script>
+</body></html>

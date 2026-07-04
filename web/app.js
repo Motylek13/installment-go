@@ -184,6 +184,66 @@ function publicTokenFromLocation() {
   return "";
 }
 
+function inviteParamsFromLocation() {
+  const hash = window.location.hash.replace(/^#\/?/, "").trim();
+  if (!hash.startsWith("accept-invite")) return null;
+  const qIndex = hash.indexOf("?");
+  if (qIndex === -1) return null;
+  const params = new URLSearchParams(hash.slice(qIndex + 1));
+  const token = params.get("token");
+  const email = params.get("email");
+  if (!token || !email) return null;
+  return { token, email };
+}
+
+function showInviteAcceptPage(token, email) {
+  document.body.classList.add("auth-mode");
+  $("authGate")?.classList.add("hidden");
+  $("emailGate")?.classList.add("hidden");
+  $("appContent")?.classList.add("hidden");
+  const gate = $("inviteGate");
+  if (gate) gate.classList.remove("hidden");
+
+  const form = $("acceptInviteForm");
+  const msg = $("acceptInviteMessage");
+  if (!form) return;
+  if (form.dataset.bound === "1") return;
+  form.dataset.bound = "1";
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = formData(form);
+    if (data.password !== data.password2) {
+      if (msg) { msg.textContent = "Пароли не совпадают"; msg.className = "login-form-message danger"; }
+      return;
+    }
+    try {
+      await fetch("/api/auth/accept-invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, token, password: data.password }),
+      }).then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.message || json.error || "Ошибка активации");
+        return json;
+      });
+      if (msg) { msg.textContent = "Аккаунт активирован! Выполняем вход…"; msg.className = "login-form-message success"; }
+      // Чистим hash и логинимся автоматически
+      window.history.replaceState(null, "", window.location.pathname);
+      if (gate) gate.classList.add("hidden");
+      $("authGate")?.classList.remove("hidden");
+      // Prefill login form
+      const loginEmail = $("loginForm")?.querySelector('[name="email"]');
+      const loginPw = $("loginForm")?.querySelector('[name="password"]');
+      if (loginEmail) loginEmail.value = email;
+      if (loginPw) loginPw.value = data.password;
+      $("loginSubmitBtn")?.click();
+    } catch (error) {
+      if (msg) { msg.textContent = error.message; msg.className = "login-form-message danger"; }
+    }
+  });
+}
+
 function pageFromLocation() {
   const hash = window.location.hash.replace(/^#\/?/, "").trim();
   if (hash.startsWith("public/")) {
@@ -283,6 +343,7 @@ const state = {
   selectedClientId: null,
   clientDataChanges: [],
   globalClientPending: [],
+  globalClientPage: 0,
   clientSearchResults: [],
   merchants: [],
   investors: [],
@@ -1063,6 +1124,20 @@ function showAuthForm(formId) {
   ["loginForm", "registerForm", "clientRegisterForm", "forgotPasswordForm", "resetPasswordForm"].forEach((id) => {
     $(id)?.classList.toggle("hidden", id !== formId);
   });
+  const headerEl = $("authFormsHeader");
+  if (headerEl) {
+    const titles = {
+      loginForm: { h2: "Вход в аккаунт", p: "Введите данные вашего аккаунта" },
+      clientRegisterForm: { h2: "Регистрация клиента", p: "Создайте личный кабинет для отслеживания рассрочек" },
+      forgotPasswordForm: { h2: "Сброс пароля", p: "Укажите Gmail для получения кода" },
+      resetPasswordForm: { h2: "Новый пароль", p: "Введите код из письма и придумайте пароль" },
+    };
+    const t = titles[formId] || titles.loginForm;
+    const h2 = headerEl.querySelector("h2");
+    const p = headerEl.querySelector("p");
+    if (h2) h2.textContent = t.h2;
+    if (p) p.textContent = t.p;
+  }
 }
 
 function resetAuthForms() {
@@ -2526,6 +2601,7 @@ async function refreshAdminData(options = {}) {
   state.platformUsers = users;
   state.clientDataChanges = Array.isArray(changes) ? changes : [];
   state.globalClientPending = Array.isArray(globalPending) ? globalPending : [];
+  state.globalClientPage = 0;
   state.yookassaSettings = null;
   renderAccounts();
   renderClientDataModeration();
@@ -3196,6 +3272,7 @@ function renderAll() {
   renderPayments();
   renderNotifications();
   renderDashboardOpsList();
+  applyDashboardLayout();
   renderClientPortal();
   renderScoringClients();
   renderAccountSettings();
@@ -3471,22 +3548,27 @@ function renderMetrics() {
     ["Новые клиенты", current.newClients, previous.newClients, "clients", false],
     ["Платежи", current.payments, previous.payments, "payments", false],
   ];
-  $("metrics").innerHTML = metrics
-    .map(([label, value, previousValue, page, isMoney]) => {
-      const delta = numberOrZero(value) - numberOrZero(previousValue);
-      const display = isMoney ? `${money(value)} ₽` : moneyInt(value);
-      return `
-        <button type="button" class="investor-stat-card metric" data-go="${page}">
-          <span>${label}</span>
-          <strong>${display}</strong>
-          <small class="metric-change ${deltaClass(delta)}">${deltaText(value, previousValue, isMoney)}</small>
-        </button>
-      `;
-    })
-    .join("");
+  const metricsEl = $("metrics");
+  if (metricsEl) {
+    metricsEl.innerHTML = metrics
+      .map(([label, value, previousValue, page, isMoney]) => {
+        const delta = numberOrZero(value) - numberOrZero(previousValue);
+        const display = isMoney ? `${money(value)} ₽` : moneyInt(value);
+        return `
+          <button type="button" class="investor-stat-card metric" data-go="${page}">
+            <span>${label}</span>
+            <strong>${display}</strong>
+            <small class="metric-change ${deltaClass(delta)}">${deltaText(value, previousValue, isMoney)}</small>
+          </button>
+        `;
+      })
+      .join("");
+  }
   renderDashboardAnalytics(selectedMonth, current, previous);
+  mountSellerDashboard();
 
-  $("recentContracts").innerHTML =
+  const recentEl = $("recentContracts");
+  if (recentEl) recentEl.innerHTML =
     state.contracts
       .slice(-5)
       .reverse()
@@ -3507,6 +3589,7 @@ function renderMetrics() {
 
 function renderDashboardAnalytics(selectedMonth, current, previous) {
   const monthSelect = $("dashboardMonth");
+  if (!monthSelect || !$("dashboardComparison")) return; // блок заменён конструктором
   const options = dashboardMonthOptions();
   monthSelect.innerHTML = options.map((key) => `<option value="${key}">${monthLabel(key)}</option>`).join("");
   monthSelect.value = selectedMonth;
@@ -3540,20 +3623,27 @@ function renderDashboardAnalytics(selectedMonth, current, previous) {
   const months = Array.from({ length: 6 }, (_, index) => addMonths(selectedMonth, index - 5));
   const series = months.map((key) => ({ key, ...monthMetrics(key) }));
   const maxValue = Math.max(...series.flatMap((item) => [item.cash, item.totalIncome, item.newContracts * 10000]), 1);
-  const barWidth = (value) => (value > 0 ? Math.max(4, (value / maxValue) * 100) : 0);
-  $("dashboardTrend").innerHTML = series
-    .map((item) => `
-      <div class="chart-row">
-        <span>${monthShortLabel(item.key)}</span>
-        <div class="chart-bars">
-          <i class="cash" style="width: ${barWidth(item.cash)}%"></i>
-          <i class="income" style="width: ${barWidth(item.totalIncome)}%"></i>
-          <i class="contracts" style="width: ${barWidth(item.newContracts * 10000)}%"></i>
+  const chartType = state.dashboardConfig?.chartType || "bar";
+  const trendEl = $("dashboardTrend");
+  trendEl.classList.toggle("is-line", chartType === "line");
+  if (chartType === "line") {
+    trendEl.innerHTML = renderTrendLineSVG(series);
+  } else {
+    const barWidth = (value) => (value > 0 ? Math.max(4, (value / maxValue) * 100) : 0);
+    trendEl.innerHTML = series
+      .map((item) => `
+        <div class="chart-row">
+          <span>${monthShortLabel(item.key)}</span>
+          <div class="chart-bars">
+            <i class="cash" style="width: ${barWidth(item.cash)}%"></i>
+            <i class="income" style="width: ${barWidth(item.totalIncome)}%"></i>
+            <i class="contracts" style="width: ${barWidth(item.newContracts * 10000)}%"></i>
+          </div>
+          <b>${money(item.totalIncome)}</b>
         </div>
-        <b>${money(item.totalIncome)}</b>
-      </div>
-    `)
-    .join("");
+      `)
+      .join("");
+  }
 
   const sellerLifetime = state.earnings?.seller?.lifetime;
   const breakdown = [
@@ -3573,6 +3663,325 @@ function renderDashboardAnalytics(selectedMonth, current, previous) {
       `)
       .join("") +
     `<div class="chart-legend"><span><i class="cash"></i>Получено</span><span><i class="income"></i>Доход</span><span><i class="contracts"></i>Договоры</span></div>`;
+}
+
+function renderTrendLineSVG(series) {
+  const w = 320;
+  const h = 140;
+  const padX = 28;
+  const padY = 18;
+  const values = series.map((s) => numberOrZero(s.totalIncome));
+  const maxV = Math.max(...values, 1);
+  const stepX = series.length > 1 ? (w - padX * 2) / (series.length - 1) : 0;
+  const points = values.map((v, i) => {
+    const x = padX + stepX * i;
+    const y = h - padY - (v / maxV) * (h - padY * 2);
+    return [x, y];
+  });
+  const line = points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const area = `${padX},${h - padY} ${line} ${(padX + stepX * (series.length - 1)).toFixed(1)},${h - padY}`;
+  const dots = points
+    .map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" class="trend-dot" />`)
+    .join("");
+  const labels = series
+    .map((s, i) => `<text x="${(padX + stepX * i).toFixed(1)}" y="${h - 2}" class="trend-x">${monthShortLabel(s.key)}</text>`)
+    .join("");
+  return `
+    <svg class="trend-line" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Динамика дохода">
+      <polygon class="trend-area" points="${area}" />
+      <polyline class="trend-path" points="${line}" />
+      ${dots}
+      ${labels}
+      <text x="${padX}" y="${padY - 4}" class="trend-max">${money(maxV)}</text>
+    </svg>`;
+}
+
+/* ───────────────────────── Конструктор дашборда ───────────────────────── */
+
+const DASHBOARD_WIDGETS = {
+  metrics: { title: "Ключевые показатели", defaultWidth: 2 },
+  earnings: { title: "Заработок", defaultWidth: 2 },
+  analytics: { title: "Аналитика по месяцам", defaultWidth: 2 },
+  ops: { title: "Операции на сегодня", defaultWidth: 2 },
+  recent: { title: "Последние договоры", defaultWidth: 1 },
+  scenario: { title: "Быстрый сценарий", defaultWidth: 1 },
+};
+const DASHBOARD_DEFAULT_ORDER = ["metrics", "earnings", "analytics", "ops", "recent", "scenario"];
+
+function dashboardConfigKey() {
+  return "installment_dashboard_layout_" + (state.user?.id || "anon");
+}
+
+function defaultDashboardConfig() {
+  return {
+    chartType: "bar",
+    widgets: DASHBOARD_DEFAULT_ORDER.map((id) => ({
+      id,
+      width: DASHBOARD_WIDGETS[id].defaultWidth,
+      visible: true,
+    })),
+  };
+}
+
+function loadDashboardConfig() {
+  try {
+    const raw = localStorage.getItem(dashboardConfigKey());
+    if (!raw) return defaultDashboardConfig();
+    const parsed = JSON.parse(raw);
+    const known = new Set(Object.keys(DASHBOARD_WIDGETS));
+    const seen = new Set();
+    const widgets = [];
+    (parsed.widgets || []).forEach((wgt) => {
+      if (wgt && known.has(wgt.id) && !seen.has(wgt.id)) {
+        widgets.push({ id: wgt.id, width: wgt.width === 1 ? 1 : 2, visible: wgt.visible !== false });
+        seen.add(wgt.id);
+      }
+    });
+    DASHBOARD_DEFAULT_ORDER.forEach((id) => {
+      if (!seen.has(id)) widgets.push({ id, width: DASHBOARD_WIDGETS[id].defaultWidth, visible: true });
+    });
+    return { chartType: parsed.chartType === "line" ? "line" : "bar", widgets };
+  } catch {
+    return defaultDashboardConfig();
+  }
+}
+
+function saveDashboardConfig() {
+  try {
+    localStorage.setItem(dashboardConfigKey(), JSON.stringify(state.dashboardConfig));
+  } catch (_) {
+    /* ignore quota errors */
+  }
+}
+
+function ensureDashboardConfig() {
+  if (!state.dashboardConfig || state.dashboardConfigUser !== (state.user?.id || "anon")) {
+    state.dashboardConfig = loadDashboardConfig();
+    state.dashboardConfigUser = state.user?.id || "anon";
+  }
+  return state.dashboardConfig;
+}
+
+function applyDashboardLayout() {
+  const grid = $("dashboardGrid");
+  if (!grid) return;
+  const cfg = ensureDashboardConfig();
+  cfg.widgets.forEach((wgt) => {
+    const el = grid.querySelector(`.dash-widget[data-widget="${wgt.id}"]`);
+    if (!el) return;
+    el.dataset.width = String(wgt.width);
+    el.style.display = wgt.visible ? "" : "none";
+    grid.appendChild(el); // переупорядочиваем согласно конфигу
+  });
+  const sel = $("dashboardChartType");
+  if (sel) sel.value = cfg.chartType;
+}
+
+function dashboardWidgetCfg(id) {
+  return ensureDashboardConfig().widgets.find((w) => w.id === id);
+}
+
+function enterDashboardEdit() {
+  state.dashboardEditMode = true;
+  $("dashboardGrid")?.classList.add("editing");
+  $("dashboardEditControls")?.classList.remove("hidden");
+  $("dashboardEditBtn")?.classList.add("hidden");
+  decorateDashboardEdit();
+}
+
+function exitDashboardEdit() {
+  state.dashboardEditMode = false;
+  $("dashboardGrid")?.classList.remove("editing");
+  $("dashboardEditControls")?.classList.add("hidden");
+  $("dashboardEditBtn")?.classList.remove("hidden");
+  $("dashboardPalette")?.classList.add("hidden");
+  document.querySelectorAll(".dash-widget-bar").forEach((b) => b.remove());
+  document.querySelectorAll("#dashboardGrid .dash-widget").forEach((el) => el.removeAttribute("draggable"));
+  saveDashboardConfig();
+}
+
+function decorateDashboardEdit() {
+  const grid = $("dashboardGrid");
+  if (!grid) return;
+  grid.querySelectorAll(".dash-widget").forEach((el) => {
+    if (el.style.display === "none") {
+      el.querySelector(".dash-widget-bar")?.remove();
+      el.removeAttribute("draggable");
+      return;
+    }
+    el.setAttribute("draggable", "true");
+    if (el.querySelector(".dash-widget-bar")) return;
+    const id = el.dataset.widget;
+    const cfg = dashboardWidgetCfg(id) || {};
+    const bar = document.createElement("div");
+    bar.className = "dash-widget-bar";
+    bar.innerHTML = `
+      <span class="dwb-handle" title="Перетащите для перемещения">⠿ ${escapeHtml(DASHBOARD_WIDGETS[id]?.title || id)}</span>
+      <span class="dwb-actions">
+        <button type="button" class="dwb-width" title="Изменить ширину">${cfg.width === 2 ? "На половину" : "На всю ширину"}</button>
+        <button type="button" class="dwb-remove" title="Убрать блок">✕</button>
+      </span>`;
+    el.prepend(bar);
+    bar.querySelector(".dwb-width").addEventListener("click", () => toggleWidgetWidth(id));
+    bar.querySelector(".dwb-remove").addEventListener("click", () => setWidgetVisible(id, false));
+  });
+  bindWidgetDrag();
+}
+
+function refreshDashboardEditDecor() {
+  document.querySelectorAll(".dash-widget-bar").forEach((b) => b.remove());
+  applyDashboardLayout();
+  if (state.dashboardEditMode) decorateDashboardEdit();
+}
+
+function toggleWidgetWidth(id) {
+  const cfg = dashboardWidgetCfg(id);
+  if (!cfg) return;
+  cfg.width = cfg.width === 2 ? 1 : 2;
+  saveDashboardConfig();
+  refreshDashboardEditDecor();
+}
+
+function setWidgetVisible(id, visible) {
+  const cfg = dashboardWidgetCfg(id);
+  if (!cfg) return;
+  cfg.visible = visible;
+  saveDashboardConfig();
+  refreshDashboardEditDecor();
+  renderDashboardPalette();
+}
+
+function renderDashboardPalette() {
+  const pal = $("dashboardPalette");
+  if (!pal) return;
+  const hidden = ensureDashboardConfig().widgets.filter((w) => !w.visible);
+  if (!hidden.length) {
+    pal.innerHTML = `<span class="muted">Все блоки уже на дашборде.</span>`;
+    return;
+  }
+  pal.innerHTML =
+    `<span class="dashboard-palette-title">Скрытые блоки:</span>` +
+    hidden
+      .map(
+        (w) =>
+          `<button type="button" class="palette-chip" data-add-widget="${w.id}">+ ${escapeHtml(
+            DASHBOARD_WIDGETS[w.id]?.title || w.id,
+          )}</button>`,
+      )
+      .join("");
+  pal.querySelectorAll("[data-add-widget]").forEach((b) =>
+    b.addEventListener("click", () => setWidgetVisible(b.dataset.addWidget, true)),
+  );
+}
+
+function toggleDashboardPalette() {
+  const pal = $("dashboardPalette");
+  if (!pal) return;
+  const willShow = pal.classList.contains("hidden");
+  pal.classList.toggle("hidden", !willShow);
+  if (willShow) renderDashboardPalette();
+}
+
+function resetDashboardConfig() {
+  if (!window.confirm("Вернуть стандартный вид дашборда?")) return;
+  state.dashboardConfig = defaultDashboardConfig();
+  state.dashboardConfigUser = state.user?.id || "anon";
+  saveDashboardConfig();
+  refreshDashboardEditDecor();
+  renderDashboardPalette();
+  renderMetrics();
+}
+
+/* ── drag-and-drop переупорядочивание ── */
+let dashDragEl = null;
+
+function bindWidgetDrag() {
+  const grid = $("dashboardGrid");
+  if (!grid) return;
+  grid.querySelectorAll(".dash-widget").forEach((el) => {
+    if (el.dataset.dragBound === "1") return;
+    el.dataset.dragBound = "1";
+    el.addEventListener("dragstart", (e) => {
+      if (!state.dashboardEditMode) {
+        e.preventDefault();
+        return;
+      }
+      dashDragEl = el;
+      el.classList.add("dragging");
+      try {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", el.dataset.widget);
+      } catch (_) {}
+    });
+    el.addEventListener("dragend", () => {
+      el.classList.remove("dragging");
+      dashDragEl = null;
+      syncDashboardConfigFromDOM();
+      saveDashboardConfig();
+    });
+  });
+  if (grid.dataset.dragoverBound !== "1") {
+    grid.dataset.dragoverBound = "1";
+    grid.addEventListener("dragover", (e) => {
+      if (!dashDragEl) return;
+      e.preventDefault();
+      const after = dashboardDragAfter(grid, e.clientY, e.clientX);
+      if (after == null) grid.appendChild(dashDragEl);
+      else if (after !== dashDragEl) grid.insertBefore(dashDragEl, after);
+    });
+  }
+}
+
+function dashboardDragAfter(grid, y, x) {
+  const els = [...grid.querySelectorAll(".dash-widget:not(.dragging)")].filter(
+    (el) => el.style.display !== "none",
+  );
+  let closest = null;
+  let closestDist = Number.POSITIVE_INFINITY;
+  for (const el of els) {
+    const box = el.getBoundingClientRect();
+    const cy = box.top + box.height / 2;
+    const cx = box.left + box.width / 2;
+    // Сначала по строкам (Y), затем по столбцам (X).
+    if (y < cy || (Math.abs(y - cy) < box.height / 2 && x < cx)) {
+      const dist = Math.hypot(x - cx, y - cy);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closest = el;
+      }
+    }
+  }
+  return closest;
+}
+
+function syncDashboardConfigFromDOM() {
+  const grid = $("dashboardGrid");
+  if (!grid) return;
+  const cfg = ensureDashboardConfig();
+  const byId = new Map(cfg.widgets.map((w) => [w.id, w]));
+  const ordered = [];
+  grid.querySelectorAll(".dash-widget").forEach((el) => {
+    const w = byId.get(el.dataset.widget);
+    if (w && !ordered.includes(w)) ordered.push(w);
+  });
+  // дописываем те, что не попали (скрытые могли быть в конце)
+  cfg.widgets.forEach((w) => {
+    if (!ordered.includes(w)) ordered.push(w);
+  });
+  cfg.widgets = ordered;
+}
+
+function bindDashboardConstructor() {
+  $("dashboardEditBtn")?.addEventListener("click", enterDashboardEdit);
+  $("dashboardDoneBtn")?.addEventListener("click", exitDashboardEdit);
+  $("dashboardAddBtn")?.addEventListener("click", toggleDashboardPalette);
+  $("dashboardResetBtn")?.addEventListener("click", resetDashboardConfig);
+  $("dashboardChartType")?.addEventListener("change", (e) => {
+    const cfg = ensureDashboardConfig();
+    cfg.chartType = e.target.value === "line" ? "line" : "bar";
+    saveDashboardConfig();
+    renderMetrics();
+  });
 }
 
 function clientReviewCount(clientId) {
@@ -3946,13 +4355,40 @@ function renderSimilarClientsBlock(clientId, similar) {
     </fieldset>`;
 }
 
+const GLOBAL_CLIENT_PAGE_SIZE = 3;
+
+function filterGlobalClients(rows, query) {
+  if (!query) return rows;
+  const q = query.toLowerCase();
+  return rows.filter(({ client }) => {
+    if (!client) return false;
+    const name = `${client.first_name || ""} ${client.last_name || ""}`.toLowerCase();
+    return (
+      name.includes(q) ||
+      (client.email || "").toLowerCase().includes(q) ||
+      (client.phone || "").includes(q) ||
+      (client.passport || "").includes(q)
+    );
+  });
+}
+
 function renderGlobalClientModeration() {
   const wrap = $("globalClientModeration");
+  const paginationEl = $("globalClientPagination");
   if (!wrap) return;
-  const rows = state.globalClientPending || [];
-  wrap.className = rows.length ? "list" : "list empty";
-  wrap.innerHTML = rows.length
-    ? rows
+
+  const allRows = state.globalClientPending || [];
+  const query = ($("globalClientSearch")?.value || "").trim();
+  const filtered = filterGlobalClients(allRows, query);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / GLOBAL_CLIENT_PAGE_SIZE));
+  if (state.globalClientPage >= totalPages) state.globalClientPage = Math.max(0, totalPages - 1);
+  const page = state.globalClientPage;
+  const pageRows = filtered.slice(page * GLOBAL_CLIENT_PAGE_SIZE, (page + 1) * GLOBAL_CLIENT_PAGE_SIZE);
+
+  wrap.className = pageRows.length ? "list" : "list empty";
+  wrap.innerHTML = pageRows.length
+    ? pageRows
         .map(({ verification, client, similar_clients: similar }) => {
           const name = `${client?.first_name || ""} ${client?.last_name || ""}`.trim() || client?.email;
           const cid = client?.id || "";
@@ -3970,7 +4406,32 @@ function renderGlobalClientModeration() {
           </div>`;
         })
         .join("")
-    : "Нет заявок в общую базу.";
+    : query
+      ? "Ничего не найдено."
+      : "Нет заявок в общую базу.";
+
+  // pagination
+  if (paginationEl) {
+    if (filtered.length > GLOBAL_CLIENT_PAGE_SIZE) {
+      paginationEl.classList.remove("hidden");
+      const from = page * GLOBAL_CLIENT_PAGE_SIZE + 1;
+      const to = Math.min((page + 1) * GLOBAL_CLIENT_PAGE_SIZE, filtered.length);
+      paginationEl.innerHTML = `
+        <button type="button" class="secondary" id="gcPrev" ${page === 0 ? "disabled" : ""}>‹</button>
+        <span class="pagination-info">${from}–${to} из ${filtered.length}</span>
+        <button type="button" class="secondary" id="gcNext" ${page >= totalPages - 1 ? "disabled" : ""}>›</button>`;
+      paginationEl.querySelector("#gcPrev")?.addEventListener("click", () => {
+        if (state.globalClientPage > 0) { state.globalClientPage--; renderGlobalClientModeration(); }
+      });
+      paginationEl.querySelector("#gcNext")?.addEventListener("click", () => {
+        if (state.globalClientPage < totalPages - 1) { state.globalClientPage++; renderGlobalClientModeration(); }
+      });
+    } else {
+      paginationEl.classList.add("hidden");
+      paginationEl.innerHTML = "";
+    }
+  }
+
   wrap.querySelectorAll("[data-verify-global]").forEach((button) => {
     button.addEventListener("click", async () => {
       const clientId = button.dataset.verifyGlobal;
@@ -3984,23 +4445,15 @@ function renderGlobalClientModeration() {
           const similar = (state.globalClientPending || []).find((r) => r.client?.id === clientId)?.similar_clients || [];
           const target = similar.find((h) => h.client?.id === mergeInto)?.client;
           const targetName = target ? `${target.first_name || ""} ${target.last_name || ""}`.trim() : mergeInto;
-          if (!window.confirm(`Объединить заявку с «${targetName}» и добавить в общую базу?`)) {
-            return;
-          }
+          if (!window.confirm(`Объединить заявку с «${targetName}» и добавить в общую базу?`)) return;
         }
         await api(`/api/admin/global-clients/${clientId}?action=${action}`, {
           method: "POST",
-          body: JSON.stringify({
-            note,
-            merge_into_client_id: mergeInto,
-            prefer_data_from: prefer,
-          }),
+          body: JSON.stringify({ note, merge_into_client_id: mergeInto, prefer_data_from: prefer }),
         });
         showToast(
           action === "approve"
-            ? mergeInto
-              ? "Клиенты объединены и добавлены в общую базу"
-              : "Клиент в общей базе"
+            ? mergeInto ? "Клиенты объединены и добавлены в общую базу" : "Клиент в общей базе"
             : "Клиент остаётся только у продавца",
           "success",
         );
@@ -4230,11 +4683,21 @@ function renderAccounts() {
       const statusPill = user.deactivated
         ? '<span class="pill warning">деактивирован</span>'
         : '<span class="pill success">активен</span>';
+      const invitePill = user.invite_pending ? '<span class="pill info">ожидает активации</span>' : '';
+      const subFreePill = user.subscription_free ? '<span class="pill purple">бесплатный доступ</span>' : '';
+      let deletionPill = '';
+      if (user.deletion_scheduled_at) {
+        const daysLeft = Math.ceil((new Date(user.deletion_scheduled_at) - Date.now()) / 86400000);
+        deletionPill = `<span class="pill danger">удаление через ${daysLeft} д.</span>`;
+      }
       return `
     <div class="item" data-account-id="${user.id}">
       <strong>${escapeHtml(user.first_name || "")} ${escapeHtml(user.last_name || "")}</strong>
       <div class="muted">${escapeHtml(user.email || user.pending_email || "—")} · ${roleLabel(user.role)}</div>
-      <div>${user.email_verified ? '<span class="pill success">email подтверждён</span>' : '<span class="pill warning">email не подтверждён</span>'} ${statusPill}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
+        ${user.email_verified ? '<span class="pill success">email подтверждён</span>' : '<span class="pill warning">email не подтверждён</span>'}
+        ${statusPill}${invitePill}${subFreePill}${deletionPill}
+      </div>
       ${block ? `<p class="muted account-delete-hint">Удаление: ${escapeHtml(block)}</p>` : ""}
       <div class="item-actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
         <select data-account-role="${user.id}" class="secondary" ${user.deactivated ? "disabled" : ""}>
@@ -4247,6 +4710,14 @@ function renderAccounts() {
           user.deactivated
             ? `<button type="button" class="secondary" data-account-activate="${user.id}">Активировать</button>`
             : `<button type="button" class="secondary" data-account-deactivate="${user.id}" ${isSelf ? "disabled title=\"Используйте настройки аккаунта\"" : ""}>Деактивировать</button>`
+        }
+        <button type="button" class="secondary" data-account-resend-invite="${user.id}" title="Перевыпустить ссылку активации и отправить письмо">Пригласить повторно</button>
+        <button type="button" class="secondary" data-account-toggle-subfree="${user.id}" title="${user.subscription_free ? "Включить требование подписки" : "Дать бесплатный доступ"}">
+          ${user.subscription_free ? "Включить подписку" : "Бесплатный доступ"}
+        </button>
+        ${user.deletion_scheduled_at
+          ? `<button type="button" class="secondary" data-account-cancel-deletion="${user.id}">Отменить удаление</button>`
+          : `<button type="button" class="secondary" data-account-schedule-deletion="${user.id}" ${isSelf ? "disabled" : ""}>Запланировать удаление</button>`
         }
         <button type="button" class="danger${block ? " account-delete-blocked" : ""}" data-account-delete="${user.id}" title="${
           isSelf ? "Нельзя удалить себя здесь" : block ? `Нельзя удалить: ${escapeHtml(block)}` : "Удалить аккаунт навсегда"
@@ -4368,9 +4839,85 @@ function renderAccounts() {
   wrap.querySelectorAll("[data-account-activate]").forEach((button) => {
     button.addEventListener("click", () => patchAccountActive(button.dataset.accountActivate, false));
   });
+  wrap.querySelectorAll("[data-account-resend-invite]").forEach((button) => {
+    button.addEventListener("click", () => adminResendInvite(button.dataset.accountResendInvite));
+  });
+  wrap.querySelectorAll("[data-account-toggle-subfree]").forEach((button) => {
+    button.addEventListener("click", () => adminToggleSubscriptionFree(button.dataset.accountToggleSubfree));
+  });
+  wrap.querySelectorAll("[data-account-schedule-deletion]").forEach((button) => {
+    button.addEventListener("click", () => adminScheduleDeletion(button.dataset.accountScheduleDeletion));
+  });
+  wrap.querySelectorAll("[data-account-cancel-deletion]").forEach((button) => {
+    button.addEventListener("click", () => adminCancelDeletion(button.dataset.accountCancelDeletion));
+  });
   wrap.querySelectorAll("[data-account-delete]").forEach((button) => {
     button.addEventListener("click", () => adminDeleteAccount(button.dataset.accountDelete));
   });
+}
+
+async function adminResendInvite(userId) {
+  const u = (state.platformUsers || []).find((x) => x.id === userId);
+  const label = u?.email || u?.pending_email || userId;
+  if (!window.confirm(`Отправить новую ссылку активации на ${label}?`)) return;
+  try {
+    const res = await api(`/api/users/${userId}/resend-invite`, { method: "POST", body: "{}" });
+    showToast(`Приглашение отправлено на ${res.email || label}`, "success", 8000);
+    await refreshAdminData();
+  } catch (error) {
+    showToast(error.message, "danger", 8000);
+  }
+}
+
+async function adminToggleSubscriptionFree(userId) {
+  const user = (state.platformUsers || []).find((u) => u.id === userId);
+  const next = !user?.subscription_free;
+  try {
+    await api(`/api/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ subscription_free: next }),
+    });
+    showToast(next ? "Бесплатный доступ включён" : "Подписка снова требуется", "success");
+    await refreshAdminData();
+  } catch (error) {
+    showToast(error.message, "danger");
+  }
+}
+
+async function adminScheduleDeletion(userId) {
+  const user = (state.platformUsers || []).find((u) => u.id === userId);
+  const label = user?.email || userId;
+  const input = window.prompt(
+    `Через сколько дней удалить аккаунт ${label}?\nПо умолчанию: 30 дней.\n(Данные будут уничтожены без возможности восстановления.)`,
+    "30"
+  );
+  if (input === null) return;
+  const days = Math.max(1, parseInt(input, 10) || 30);
+  try {
+    await api(`/api/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ schedule_deletion_days: days }),
+    });
+    showToast(`Аккаунт будет удалён через ${days} дней`, "success");
+    await refreshAdminData();
+  } catch (error) {
+    showToast(error.message, "danger");
+  }
+}
+
+async function adminCancelDeletion(userId) {
+  const user = (state.platformUsers || []).find((u) => u.id === userId);
+  if (!window.confirm(`Отменить запланированное удаление аккаунта ${user?.email || userId}?`)) return;
+  try {
+    await api(`/api/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ schedule_deletion_days: 0 }),
+    });
+    showToast("Удаление отменено", "success");
+    await refreshAdminData();
+  } catch (error) {
+    showToast(error.message, "danger");
+  }
 }
 
 async function patchAccountActive(userId, deactivate) {
@@ -4429,36 +4976,65 @@ function bindAccountsSearch() {
   });
 }
 
+function bindGlobalClientSearch() {
+  const input = $("globalClientSearch");
+  if (!input || input.dataset.bound === "1") return;
+  input.dataset.bound = "1";
+  let timer;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    state.globalClientPage = 0;
+    timer = setTimeout(() => renderGlobalClientModeration(), 150);
+  });
+}
+
 function bindCreateAccountForm() {
   const form = $("createAccountForm");
   const storeWrap = $("createAccountStoreWrap");
+  const pwWrap = $("createAccountPasswordWrap");
   if (!form) return;
   const roleSelect = form.querySelector('[name="role"]');
+  const inviteCheck = $("createSendInvite");
+  const pwInput = form.querySelector('[name="password"]');
+
   const syncStore = () => {
     const seller = roleSelect?.value === "seller";
     storeWrap?.classList.toggle("hidden", !seller);
   };
+  const syncInvite = () => {
+    const useInvite = inviteCheck?.checked;
+    if (pwWrap) pwWrap.classList.toggle("hidden", useInvite);
+    if (pwInput) pwInput.required = !useInvite;
+  };
   roleSelect?.addEventListener("change", syncStore);
+  inviteCheck?.addEventListener("change", syncInvite);
   syncStore();
+  syncInvite();
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = formData(event.target);
+    const sendInvite = inviteCheck?.checked || false;
+    const subscriptionFree = form.querySelector('[name="subscription_free"]')?.checked || false;
     try {
       await api("/api/users", {
         method: "POST",
         body: JSON.stringify({
           email: data.email,
-          password: data.password,
+          password: sendInvite ? "" : data.password,
           role: data.role,
           first_name: data.first_name,
           last_name: data.last_name,
           phone: data.phone,
           store_name: data.store_name,
+          send_invite: sendInvite,
+          subscription_free: subscriptionFree,
         }),
       });
       form.reset();
       syncStore();
-      showToast("Аккаунт создан", "success");
+      syncInvite();
+      showToast(sendInvite ? "Аккаунт создан, приглашение отправлено" : "Аккаунт создан", "success");
       await refreshAdminData();
     } catch (error) {
       showToast(error.message, "danger");
@@ -5065,7 +5641,103 @@ function previewInvestorPayout(investor, amount) {
   return `Списание: доход ${money(fromEarned)} ₽ · вложения/тело ${money(fromPrincipal)} ₽`;
 }
 
+function mountInvestorsDashboard() {
+  const host = $("investorsDashboard");
+  if (!host || !window.DashboardBuilder) return;
+  if (host.dataset.mounted === "1") return;
+  host.dataset.mounted = "1";
+  try {
+    state.investorsDashboardInstance = window.DashboardBuilder.mount(host, { namespace: "investors", primaryDatasource: "investors" });
+  } catch (e) {
+    host.dataset.mounted = "";
+    console.error("dashboard mount failed", e);
+  }
+}
+
+// Рендер «операционных» блоков внутри слот-виджетов конструктора.
+function renderDashboardSlot(slot, el) {
+  if (!el) return;
+  if (slot === "earnings") {
+    el.innerHTML = `
+      <div class="panel-head"><h2>Заработок</h2><p class="muted">Начисления по факту оплаченных платежей · разбивка по месяцам</p></div>
+      <div class="grid two earnings-summary-grid">
+        <div id="sellerEarningsPanel" class="earnings-block"></div>
+        <div id="investorsEarningsOverviewPanel" class="earnings-block"></div>
+      </div>`;
+    renderSellerEarningsPanels();
+  } else if (slot === "ops") {
+    el.innerHTML = `
+      <div class="panel-head"><h2>Операции на сегодня</h2><button class="link" data-go="notifications">Все уведомления</button></div>
+      <div class="ops-tabs" role="tablist">
+        <button type="button" class="ops-tab ${state.opsFilter === "today" ? "active" : ""}" data-ops-filter="today">Сегодня</button>
+        <button type="button" class="ops-tab ${state.opsFilter === "upcoming" ? "active" : ""}" data-ops-filter="upcoming">За 3 дня</button>
+        <button type="button" class="ops-tab ${state.opsFilter === "overdue" ? "active" : ""}" data-ops-filter="overdue">Просрочка</button>
+      </div>
+      <div id="dashboardOpsList" class="list"></div>`;
+    renderDashboardOpsList();
+  } else if (slot === "recent") {
+    el.innerHTML = `
+      <div class="panel-head"><h2>Последние договоры</h2><button class="link" data-go="contracts">Все договоры</button></div>
+      <div id="recentContracts" class="list"></div>`;
+    renderRecentContractsList();
+  } else if (slot === "scenario") {
+    el.innerHTML = `
+      <div class="panel-head"><h2>Быстрый сценарий</h2></div>
+      <ol class="steps">
+        <li>Настройте свой магазин.</li>
+        <li>Добавьте товар с условиями рассрочки.</li>
+        <li>Найдите клиента в общей базе или добавьте нового.</li>
+        <li>Создайте договор, примите оплату и оставьте отзыв.</li>
+        <li>Импортируйте базу из Excel «Расул» на странице Excel.</li>
+      </ol>`;
+  }
+}
+
+function renderRecentContractsList() {
+  const recentEl = $("recentContracts");
+  if (!recentEl) return;
+  recentEl.innerHTML =
+    state.contracts
+      .slice(-5)
+      .reverse()
+      .map(
+        (contract) => `
+          <button class="item" data-open-contract="${contract.id}">
+            <div class="item-row"><strong>${contract.number}</strong>${pill(contract.status)}</div>
+            <span class="muted">Остаток ${money(contract.remaining_amount)} ${contract.currency}</span>
+          </button>`,
+      )
+      .join("") || `<div class="empty">Договоров пока нет.</div>`;
+  bindContractButtons();
+}
+
+function mountSellerDashboard() {
+  const host = $("sellerDashboard");
+  if (!host || !window.DashboardBuilder) return;
+  if (host.dataset.mounted === "1") return;
+  host.dataset.mounted = "1";
+  try {
+    state.sellerDashboardInstance = window.DashboardBuilder.mount(host, {
+      namespace: "seller_main",
+      title: "Дашборд",
+      defaultLayout: window.DashboardBuilder.sellerDefaultLayout,
+      renderSlot: renderDashboardSlot,
+      primaryDatasource: "seller",
+      slots: [
+        { slot: "earnings", title: "Заработок" },
+        { slot: "ops", title: "Операции на сегодня" },
+        { slot: "recent", title: "Последние договоры" },
+        { slot: "scenario", title: "Быстрый сценарий" },
+      ],
+    });
+  } catch (e) {
+    host.dataset.mounted = "";
+    console.error("seller dashboard mount failed", e);
+  }
+}
+
 function renderInvestorOverview() {
+  mountInvestorsDashboard();
   const wrap = $("investorOverviewStats");
   const o = state.investorOverview;
   if (!wrap || !o) {
@@ -7708,13 +8380,14 @@ document.querySelectorAll("[data-notification-filter]").forEach((button) => {
   });
 });
 
-document.querySelectorAll("[data-ops-filter]").forEach((button) => {
-  button.addEventListener("click", () => {
-    document.querySelectorAll("[data-ops-filter]").forEach((b) => b.classList.remove("active"));
-    button.classList.add("active");
-    state.opsFilter = button.dataset.opsFilter;
-    renderDashboardOpsList();
-  });
+// Делегирование: ops-вкладки могут пересоздаваться конструктором дашборда.
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-ops-filter]");
+  if (!button) return;
+  document.querySelectorAll("[data-ops-filter]").forEach((b) => b.classList.remove("active"));
+  button.classList.add("active");
+  state.opsFilter = button.dataset.opsFilter;
+  renderDashboardOpsList();
 });
 
 document.querySelectorAll("[data-finance-tab]").forEach((button) => {
@@ -8304,6 +8977,8 @@ bindForms();
 setDefaultCreditLimitInputs();
 bindCreateAccountForm();
 bindAccountsSearch();
+bindGlobalClientSearch();
+bindDashboardConstructor();
 bindSupportReportsFilter();
 bindTrialNotifications();
 $("dismissOnboardingBtn")?.addEventListener("click", () => {
@@ -8335,8 +9010,11 @@ applyPageToDOM(state.page);
 checkApi();
 loadAuthProviders();
 const bootPublicToken = publicTokenFromLocation();
+const bootInviteParams = inviteParamsFromLocation();
 if (bootPublicToken) {
   renderPublicInstallmentView(bootPublicToken);
+} else if (bootInviteParams) {
+  showInviteAcceptPage(bootInviteParams.token, bootInviteParams.email);
 } else {
   sanitizeURLCredentials();
   localStorage.removeItem("installment_token");

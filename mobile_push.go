@@ -99,12 +99,33 @@ func (a *App) handleMobileDeviceToken(w http.ResponseWriter, r *http.Request, pa
 	}
 }
 
-// notifyMobileOverdue is a hook for future APNs delivery (requires APNS_* env configuration).
-func (a *App) notifyMobileOverdue(userID, title, body string) {
+// maybePushForEvent отправляет мгновенный push продавцу по важным событиям.
+func (a *App) maybePushForEvent(userID, typ string, payload map[string]any) {
+	if apnsFromEnv() == nil || strings.TrimSpace(userID) == "" {
+		return
+	}
+	switch typ {
+	case "payment.completed":
+		cid, _ := payload["contract_id"].(string)
+		body := "Новый платёж по договору"
+		if amt, ok := payload["amount"].(Money); ok && amt > 0 {
+			body = "Платёж " + formatRublesDisplay(amt)
+		}
+		go a.sendMobilePush(userID, "Installment Go", body, map[string]any{
+			"kind":        typ,
+			"contract_id": cid,
+		})
+	}
+}
+
+// notifyMobileOverdue отправляет push пользователю через APNs (если настроены APNS_* env).
+func (a *App) notifyMobileOverdue(userID, title, body, contractID string) {
 	if strings.TrimSpace(userID) == "" {
 		return
 	}
-	_ = title
-	_ = body
-	// Tokens are persisted via POST /api/mobile/device-token; wire APNs HTTP/2 client when certificates are configured.
+	payload := map[string]any{"kind": "overdue"}
+	if cid := strings.TrimSpace(contractID); cid != "" {
+		payload["contract_id"] = cid
+	}
+	go a.sendMobilePush(userID, title, body, payload)
 }

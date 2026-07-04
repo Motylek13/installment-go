@@ -6,17 +6,24 @@ nomadus.ru {
 }
 
 www.nomadus.ru {
-	encode gzip zstd
-	header {
-		-Server
-		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
-		X-Content-Type-Options nosniff
-		X-Frame-Options DENY
-		Referrer-Policy strict-origin-when-cross-origin
+	@supernatural path /supernatural /supernatural/*
+	handle @supernatural {
+		uri strip_prefix /supernatural
+		reverse_proxy 127.0.0.1:8766
 	}
-	reverse_proxy 127.0.0.1:8080 {
-		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-Host {host}
+	handle {
+		encode gzip zstd
+		header {
+			-Server
+			Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy strict-origin-when-cross-origin
+		}
+		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-Host {host}
+		}
 	}
 }
 

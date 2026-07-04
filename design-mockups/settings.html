@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html class="light" lang="ru"><head>
+<meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>InstallmentGo — Настройки</title>
+<script src="head.js"></script>
+</head>
+<body class="flex overflow-hidden" data-page="settings" data-title="Настройки">
+<div id="sidebar-root"></div>
+<main id="main-root" class="ml-[280px] w-[calc(100%-280px)] h-screen overflow-y-auto bg-surface-container-low">
+  <div class="px-lg py-lg grid grid-cols-2 gap-gutter">
+    <!-- Account + appearance -->
+    <div class="space-y-6">
+      <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+        <h4 class="font-headline-md text-on-surface mb-4">Аккаунт</h4>
+        <div class="space-y-3">
+          <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Email</span><input class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 focus:border-primary focus:ring-2 focus:ring-primary/20" value="seller@example.com"/></label>
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Имя</span><input class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 focus:border-primary focus:ring-2 focus:ring-primary/20" value="Демо"/></label>
+            <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Фамилия</span><input class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 focus:border-primary focus:ring-2 focus:ring-primary/20" value="Продавец"/></label>
+          </div>
+          <button class="bg-on-surface text-white px-md py-2.5 rounded-lg font-bold hover:brightness-125 active:scale-95">Сохранить</button>
+        </div>
+      </div>
+      <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+        <h4 class="font-headline-md text-on-surface mb-4">Оформление</h4>
+        <div class="space-y-3">
+          <label class="flex items-center justify-between"><span class="font-bold text-on-surface-variant">Тёмная тема</span><span class="relative inline-block w-11 h-6"><input type="checkbox" class="peer sr-only"/><span class="absolute inset-0 rounded-full bg-outline-variant peer-checked:bg-primary-container transition"></span><span class="absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full peer-checked:translate-x-5 transition"></span></span></label>
+          <label class="flex items-center justify-between"><span class="font-bold text-on-surface-variant">Новый дизайн (v2) <span class="ml-1 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold">beta</span></span><span class="relative inline-block w-11 h-6"><input type="checkbox" checked class="peer sr-only"/><span class="absolute inset-0 rounded-full bg-outline-variant peer-checked:bg-primary-container transition"></span><span class="absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full peer-checked:translate-x-5 transition"></span></span></label>
+          <p class="text-body-sm text-outline">Плавные переходы, анимации и микро-взаимодействия. Сохраняется в этом браузере.</p>
+        </div>
+      </div>
+    </div>
+    <!-- Security -->
+    <div class="space-y-6">
+      <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+        <h4 class="font-headline-md text-on-surface mb-4">Безопасность</h4>
+        <div class="space-y-3">
+          <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Текущий пароль</span><input type="password" class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 focus:border-primary focus:ring-2 focus:ring-primary/20" value="••••••••"/></label>
+          <label class="block"><span class="text-body-sm font-bold text-on-surface-variant">Новый пароль</span><input type="password" class="w-full mt-1 rounded-lg border-outline-variant bg-surface-container-low py-2.5 px-3 focus:border-primary focus:ring-2 focus:ring-primary/20"/><span class="text-[11px] text-outline">Минимум 10 символов: заглавные, строчные буквы и цифра.</span></label>
+          <button class="bg-on-surface text-white px-md py-2.5 rounded-lg font-bold hover:brightness-125 active:scale-95">Сменить пароль</button>
+        </div>
+      </div>
+      <div class="bg-white rounded-xl border border-outline-variant p-lg" data-rise>
+        <div class="flex items-center justify-between"><div><h4 class="font-headline-md text-on-surface">Двухфакторная защита (2FA)</h4><p class="text-body-sm text-outline mt-1">Дополнительный код при входе через приложение-аутентификатор.</p></div><button class="bg-white border border-outline-variant px-md py-2 rounded-lg font-bold text-body-md hover:bg-surface-container active:scale-95">Включить</button></div>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="layout.js"></script>
+</body></html>
